@@ -37,6 +37,7 @@ When `download.ps1` ends with `exit=0`, the agent runs, in the Prep Env:
 
 ```powershell
 D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scripts\download_finalize.py
+D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scriptsuild_manifest.py     # one walk of Z:, writes cache\manifest.parquet, exit 1 if a Series is missing
 ```
 
 ### Outcome
@@ -49,6 +50,7 @@ D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scripts\download_finalize.py
 | Download elapsed (first `start` → `exit=0` in the log, minus the interruption gap) | _pending_ |
 | Extraction elapsed | _pending_ |
 | `download_finalize.py`: `train.csv` rows from the tables path | _pending_ |
+| `build_manifest.py`: enumeration elapsed, files on disk vs 819 640, missing/extra Series, Slices per Series (min/median/p95/max) | _pending_ |
 | ADR written (only if the tool changed) | not needed |
 
 ## Audit

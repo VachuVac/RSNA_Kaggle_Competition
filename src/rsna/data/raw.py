@@ -13,28 +13,35 @@ SPLIT_DIRS = {"train": "train_series", "test": "test_series"}
 SLICE_SUFFIX = ".dcm"
 
 
-def series_dir(raw: Path, split: str, study: str, series: str) -> Path:
-    """Directory holding the Slices of one Series. Raises ValueError for an unknown split."""
+def series_dir(raw: Path | None, split: str, study: str, series: str) -> Path:
+    """Directory holding the Slices of one Series.
+
+    Raises ValueError for an unknown split or when `raw` is `None` (a profile without Raw Data,
+    e.g. `container`; see docs/adr/0003).
+    """
+    if raw is None:
+        raise ValueError("This paths profile has no Raw Data (raw is None); only windows reaches Z:")
     if split not in SPLIT_DIRS:
         raise ValueError(f"Unknown split {split!r}; expected one of {sorted(SPLIT_DIRS)}")
     return raw / SPLIT_DIRS[split] / study / series
 
 
-def slice_path(raw: Path, split: str, study: str, series: str, sop: str) -> Path:
+def slice_path(raw: Path | None, split: str, study: str, series: str, sop: str) -> Path:
     """Path of one Slice's `.dcm` file. Raises ValueError for an unknown split."""
     return series_dir(raw, split, study, series) / f"{sop}{SLICE_SUFFIX}"
 
 
-def slice_paths(raw: Path, manifest: pd.DataFrame, split: str, study: str, series: str) -> list[Path]:
-    """Paths of every Slice of a Series listed in the manifest, sorted by SOPInstanceUID.
+def slice_paths(raw: Path | None, manifest: pd.DataFrame, split: str, study: str, series: str) -> list[Path]:
+    """Paths of every Slice of a Series listed in the manifest.
 
     `manifest` needs the columns `split`, `StudyInstanceUID`, `SeriesInstanceUID`,
-    `SOPInstanceUID`, `relpath` (relative to `raw`). Never touches the filesystem; a Series
-    absent from the manifest yields an empty list.
+    `SOPInstanceUID`. Paths are composed with `slice_path`, so the layout is spelled out once.
+    Order is by SOPInstanceUID for determinism only; it is not anatomical order. Never touches
+    the filesystem; a Series absent from the manifest yields an empty list.
     """
     rows = manifest[
         (manifest["split"] == split)
         & (manifest["StudyInstanceUID"] == study)
         & (manifest["SeriesInstanceUID"] == series)
     ].sort_values("SOPInstanceUID")
-    return [raw / relpath for relpath in rows["relpath"]]
+    return [slice_path(raw, split, study, series, sop) for sop in rows["SOPInstanceUID"]]

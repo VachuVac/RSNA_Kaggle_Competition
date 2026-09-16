@@ -26,6 +26,11 @@ def test_test_slice_path():
     assert slice_path(RAW, "test", "1.2.3", "4.5.6", "7.8.9") == expected
 
 
+def test_profile_without_raw_data_fails_loudly():
+    with pytest.raises(ValueError, match="no Raw Data"):
+        slice_path(None, "train", "1.2.3", "4.5.6", "7.8.9")
+
+
 def test_unknown_split_raises():
     with pytest.raises(ValueError, match="validation"):
         series_dir(RAW, "validation", "1.2.3", "4.5.6")

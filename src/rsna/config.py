@@ -44,7 +44,7 @@ def load_paths(profile: str | None = None, config_path: Path = DEFAULT_PATHS_YAM
         ValueError: unknown profile, missing required key, or a key `Paths` does not define.
     """
     name = profile or os.environ.get(ENV_VAR) or DEFAULT_PROFILE
-    profiles: dict[str, dict[str, str | None]] = yaml.safe_load(config_path.read_text(encoding="utf8"))
+    profiles: dict[str, dict[str, str | None]] = yaml.safe_load(config_path.read_text(encoding="utf8")) or {}
     if name not in profiles:
         raise ValueError(f"Unknown paths profile {name!r} in {config_path}; known: {sorted(profiles)}")
     entries = profiles[name] or {}

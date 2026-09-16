@@ -23,8 +23,15 @@ def test_container_profile_has_no_raw(paths_yaml):
 
 
 def test_unknown_profile_raises(paths_yaml):
-    with pytest.raises(ValueError, match="kaggle"):
-        load_paths("kaggle", paths_yaml)
+    with pytest.raises(ValueError, match="laptop"):
+        load_paths("laptop", paths_yaml)
+
+
+def test_empty_yaml_raises(tmp_path):
+    path = tmp_path / "paths.yaml"
+    path.write_text("", encoding="utf8")
+    with pytest.raises(ValueError, match="windows"):
+        load_paths("windows", path)
 
 
 def test_profile_defaults_to_windows(paths_yaml, monkeypatch):

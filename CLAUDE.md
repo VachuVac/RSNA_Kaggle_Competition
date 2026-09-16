@@ -39,6 +39,7 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 |---|---|---|
 | Paths, config loading, env profile (`windows` / `container` / `kaggle`) | `src/rsna/config.py` | reads `configs/paths.yaml` |
 | Reading `train.csv` / `*_series.csv`, Study/Series tables, CV folds | `src/rsna/data/tables.py` | |
+| Raw Data manifest: the one enumeration of `Z:`, parquet in `cache/`, verification against the Series table | `src/rsna/preprocess/manifest.py` | `scripts/build_manifest.py` |
 | Raw Data access: building Slice paths from the manifest, DICOM decode | `src/rsna/data/raw.py` | |
 | Cache format: reading/writing uint8 arrays, cache versioning | `src/rsna/data/cache.py` | |
 | Datasets and samplers for training (`torch.utils.data`) | `src/rsna/data/dataset.py` | |

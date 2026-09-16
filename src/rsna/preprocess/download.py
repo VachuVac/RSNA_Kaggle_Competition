@@ -8,7 +8,7 @@ two kagglehub calls the download script makes. kagglehub is imported only inside
 
 import os
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 CACHE_VAR = "KAGGLEHUB_CACHE"
 SHARE_DRIVE = "Z:"
@@ -28,7 +28,9 @@ def resolve_kagglehub_cache(
 ) -> Path:
     """Return the cache directory named by `env[KAGGLEHUB_CACHE]` once it passes the guard.
 
-    Pure apart from `parent_exists`, which is injected so tests never touch the share.
+    `env` and `parent_exists` are injected so tests never read the process environment
+    or touch the share. Drive letters are parsed with Windows semantics so the suite
+    also passes in the (Linux) Training Container.
 
     Raises:
         EnvironmentError: the variable is unset or empty, does not resolve to `drive`,
@@ -42,9 +44,9 @@ def resolve_kagglehub_cache(
             f"before any download; kagglehub's default is on C:."
         )
     path = Path(value)
-    if path.drive.upper() != drive.upper():
+    if PureWindowsPath(value).drive.upper() != drive.upper():
         raise OSError(
-            f"{CACHE_VAR}={value!r} is on drive {path.drive or '(none)'}, not {drive}. "
+            f"{CACHE_VAR}={value!r} is on drive {PureWindowsPath(value).drive or '(none)'}, not {drive}. "
             f"CLAUDE.md hard rule 5: the kagglehub cache lives only on the share."
         )
     if not parent_exists(path.parent):
@@ -70,17 +72,17 @@ def fetch(competition: str = COMPETITION, *, dry_run: bool = False) -> Path:
             found nothing, or the transfer was corrupt. Network errors propagate as-is.
     """
     import kagglehub
-    from kagglehub import exceptions as kex
+    from kagglehub import exceptions as kagglehub_exceptions
 
     target = DRY_RUN_FILE if dry_run else None
     try:
         return Path(kagglehub.competition_download(competition, path=target))
     except (
-        kex.CredentialError,
-        kex.UnauthenticatedError,
-        kex.KaggleApiHTTPError,
-        kex.BackendError,
-        kex.NotFoundError,
-        kex.DataCorruptionError,
+        kagglehub_exceptions.CredentialError,
+        kagglehub_exceptions.UnauthenticatedError,
+        kagglehub_exceptions.KaggleApiHTTPError,
+        kagglehub_exceptions.BackendError,
+        kagglehub_exceptions.NotFoundError,
+        kagglehub_exceptions.DataCorruptionError,
     ) as exc:
         raise DownloadError(f"{type(exc).__name__}: {exc}") from exc

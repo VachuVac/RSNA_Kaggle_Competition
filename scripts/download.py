@@ -12,7 +12,6 @@ Usage:
 import argparse
 import os
 import sys
-from datetime import UTC, datetime
 
 from rsna.preprocess import download
 
@@ -33,21 +32,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     mode = "dry run" if args.dry_run else "full download"
-    # flush: the launcher merges stdout and stderr into one log, so keep them in order.
-    print(f"[{_stamp()}] {mode} of {args.competition} into {download.CACHE_VAR}={cache}", flush=True)
+    # flush: the launcher merges stdout and stderr into one timestamped log; keep them in order.
+    print(f"{mode} of {args.competition} into {download.CACHE_VAR}={cache}", flush=True)
     try:
         result = download.fetch(args.competition, dry_run=args.dry_run)
     except download.DownloadError as exc:
-        print(f"[{_stamp()}] download failed: {exc}", file=sys.stderr)
+        print(f"download failed: {exc}", file=sys.stderr)
         return 1
     # No size for the full download: summing it would walk the whole tree on Z: (hard rule 2).
     size = f" ({result.stat().st_size:,} bytes)" if result.is_file() else ""
-    print(f"[{_stamp()}] landed at {result}{size}", flush=True)
+    print(f"landed at {result}{size}", flush=True)
     return 0
-
-
-def _stamp() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 if __name__ == "__main__":

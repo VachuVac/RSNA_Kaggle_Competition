@@ -1,8 +1,6 @@
 from pathlib import Path
 
-import kagglehub
 import pytest
-from kagglehub.exceptions import UnauthenticatedError
 
 from rsna.preprocess.download import CACHE_VAR, DownloadError, fetch, resolve_kagglehub_cache
 
@@ -49,23 +47,27 @@ def test_lowercase_drive_letter_is_accepted():
     assert result == Path("z:/share/.kagglehub")
 
 
+kagglehub = pytest.importorskip("kagglehub", reason="Prep Env only; the Training Container has no kagglehub")
+
+
 def test_fetch_translates_kagglehub_failures_into_download_error(monkeypatch):
     def refuse(handle, path=None):
-        raise UnauthenticatedError()
+        raise kagglehub.exceptions.UnauthenticatedError()
 
     monkeypatch.setattr(kagglehub, "competition_download", refuse)
     with pytest.raises(DownloadError, match="authenticat"):
         fetch("some-competition", dry_run=True)
 
 
-def test_fetch_dry_run_asks_for_sample_submission_only(monkeypatch, tmp_path):
-    calls = []
+def fake_download(root):
+    return lambda handle, path=None: str(root / (path or handle))
 
-    def record(handle, path=None):
-        calls.append((handle, path))
-        return str(tmp_path / (path or handle))
 
-    monkeypatch.setattr(kagglehub, "competition_download", record)
+def test_fetch_dry_run_returns_sample_submission_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(kagglehub, "competition_download", fake_download(tmp_path))
     assert fetch("some-competition", dry_run=True) == tmp_path / "sample_submission.csv"
+
+
+def test_fetch_full_returns_competition_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(kagglehub, "competition_download", fake_download(tmp_path))
     assert fetch("some-competition") == tmp_path / "some-competition"
-    assert calls == [("some-competition", "sample_submission.csv"), ("some-competition", None)]

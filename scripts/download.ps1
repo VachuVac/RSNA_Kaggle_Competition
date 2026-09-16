@@ -48,7 +48,7 @@ $ErrorActionPreference = "Continue"
 & $Python (Join-Path $Repo "scripts\download.py") @ScriptArgs 2>&1 | ForEach-Object {
     if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Log $_.Exception.Message } else { Write-Log ([string]$_) }
 }
-$exit = $LASTEXITCODE
+$exit = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }
 $ErrorActionPreference = "Stop"
 Write-Log "=== download.ps1 end exit=$exit"
 exit $exit

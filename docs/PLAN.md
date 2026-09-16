@@ -11,11 +11,12 @@ Done:
 - CUDA ceiling established (≤ 12.8). Base images confirmed.
 - `Z:` cleaned of stale Docker files.
 - Repo structure created; competition docs captured under `docs/competition/`. Conventions researched in `docs/research/agentic-repo-structure.md`.
+- `rsna.config.load_paths()` (profile from argument or `RSNA_ENV`; `container.raw` is `None`) and `rsna.data.raw` (Series/Slice paths from identifiers, Slice listing via manifest). `configs/paths.yaml` now has `tables` in every profile and `windows.raw` points at the post-download `data/raw` layout.
 
 Not done:
 - No Kaggle API token (`~/.kaggle/kaggle.json` absent).
 - Competition rules not yet accepted on the site (download 403s without it).
-- No environments built, nothing downloaded, no code.
+- No environments built, nothing downloaded. Milestone 1 issue 01 (Prep Env) in progress.
 
 ## Milestones
 
@@ -23,7 +24,7 @@ Not done:
    - Accept rules on Kaggle; create API token.
    - Build the Prep Env (`env/windows-prep/environment.yml`).
    - Set `KAGGLEHUB_CACHE` to `Z:`; test resumability on a tiny competition first.
-   - Download to `Z:\Student\2025_Vachuska\RSNA\data`. 570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps.
+   - Download to `Z:\Student\2025_Vachuska\RSNA\data`, then rename the extracted tree to `data\raw` (= `windows.raw` in `configs/paths.yaml`). 570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps.
    - Verify by file count (expect 819 640) and CSV row counts; do not trust silent success.
 2. **Training Container** (parallel with download, start as soon as the download is running): `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` at `/workspace` only, `--gpus all`.
    - Build it as a dev container that also hosts **Claude Code** (Node + `claude` on top of the PyTorch image). Decision: all training and inference work is driven by an agent *inside* the container; the host agent handles only the Windows side (`Z:`, download, Preprocessing Pass). The container holds no secrets and cannot reach `Z:` or the user profile, so its blast radius is the repo directory.

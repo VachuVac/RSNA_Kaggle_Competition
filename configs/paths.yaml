@@ -1,13 +1,16 @@
-# Single source of truth for filesystem locations. Code reads this; nothing hard-codes a path.
+# Single source of truth for filesystem locations. Code reads this via rsna.config; nothing hard-codes a path.
 # Two roots on purpose: see docs/adr/0001 and docs/adr/0003.
 #
-# Select a profile with RSNA_ENV=windows|container (default: windows).
+# Select a profile with RSNA_ENV=windows|container|kaggle (default: windows); an explicit
+# argument to load_paths() overrides the variable.
+# `tables` is the local copy of the five competition CSVs, so table reads never pay share latency.
 
 windows:
-  raw: 'Z:/Student/2025_Vachuska/RSNA/data'      # Raw Data. Read-only, single copy, never walked.
+  raw: 'Z:/Student/2025_Vachuska/RSNA/data/raw'  # Raw Data (extracted tree, renamed after download). Read-only, never walked.
   kagglehub_cache: 'Z:/Student/2025_Vachuska/RSNA/data/.kagglehub'
   repo: 'D:/Vachuskuv_pruser/RSNA'
   cache: 'D:/Vachuskuv_pruser/RSNA/cache'
+  tables: 'D:/Vachuskuv_pruser/RSNA/cache/tables'
   checkpoints: 'D:/Vachuskuv_pruser/RSNA/checkpoints'
   submissions: 'D:/Vachuskuv_pruser/RSNA/submissions'
 
@@ -15,6 +18,7 @@ container:
   raw: null                                        # Deliberately absent: the container never sees Z:.
   repo: '/workspace'
   cache: '/workspace/cache'
+  tables: '/workspace/cache/tables'
   checkpoints: '/workspace/checkpoints'
   submissions: '/workspace/submissions'
 
@@ -22,5 +26,6 @@ kaggle:
   raw: '/kaggle/input/rsna-knee-abnormalities-detection'
   repo: '/kaggle/working'
   cache: '/kaggle/working/cache'
+  tables: '/kaggle/input/rsna-knee-abnormalities-detection'  # the CSVs are already on local disk here
   checkpoints: '/kaggle/input'                     # weights arrive as an attached Kaggle dataset
   submissions: '/kaggle/working'

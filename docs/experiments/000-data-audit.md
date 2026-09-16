@@ -43,13 +43,13 @@ D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scripts\download_finalize.py
 
 | Item | Value |
 |---|---|
-| Interruption test: resumed / restarted | _pending_ |
-| Tool used | kagglehub 1.0.2 (switch to Kaggle CLI only if the test fails) |
-| Archive bytes (last tqdm line in `logs/download.log`; the extracted tree's bytes and 819 640-file count come from issue 05's manifest) | _pending_ |
+| Interruption test: resumed / restarted | **Resumed.** Ctrl+C at 3:00 with 8 568 963 072 bytes on disk; rerun logged `Resuming download from 8568963072 bytes (256449922604 bytes left)`, so Kaggle sends `Accept-Ranges: bytes`. |
+| Tool used | kagglehub 1.0.2; no switch needed, no ADR |
+| Archive bytes (from the Resuming line; the extracted tree's bytes and 819 640-file count come from issue 05's manifest) | 265 018 885 676 (247 GB compressed; the 570 GB figure is the extracted size). Rate ~38 MB/s, ETA ~1 h 55 min for the archive. |
 | Download elapsed (first `start` → `exit=0` in the log, minus the interruption gap) | _pending_ |
 | Extraction elapsed | _pending_ |
 | `download_finalize.py`: `train.csv` rows from the tables path | _pending_ |
-| ADR written (only if the tool changed) | _pending_ |
+| ADR written (only if the tool changed) | not needed |
 
 ## Audit
 

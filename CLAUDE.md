@@ -31,15 +31,30 @@ Each one has cost hours or broken the machine. Details and reasons in `docs/envi
 
 Code that runs in both must not assume either OS; paths come from `configs/paths.yaml`, never hard-coded.
 
-## Layout
+## Finding code
 
-- `src/rsna/`: importable package (`data`, `preprocess`, `models`, `train`, `infer`). Logic lives here.
-- `scripts/`: thin CLI entrypoints that call into `src/rsna`.
-- `configs/`: YAML per experiment. One config = one reproducible run.
-- `notebooks/`: exploration and the Kaggle submission notebook. Never the only home of logic.
-- `docs/experiments/`: one Markdown note per experiment (config, CV score, LB score, what changed).
-- `cache/`, `checkpoints/`, `submissions/`: large local artefacts, git-ignored.
-- `.scratch/`: local issue tracker for the engineering skills (git-ignored).
+Every concern has exactly one home, listed here. **Read this index first and open only the owning module**; search the tree only if the index has no entry, and then add one. When you create a module, add its line here in the same commit. When you find logic living outside its home, move it rather than extend it.
+
+| Concern | Home | Entrypoint |
+|---|---|---|
+| Paths, config loading, env profile (`windows` / `container` / `kaggle`) | `src/rsna/config.py` | reads `configs/paths.yaml` |
+| Reading `train.csv` / `*_series.csv`, Study/Series tables, CV folds | `src/rsna/data/tables.py` | |
+| Raw Data access: building Slice paths from the manifest, DICOM decode | `src/rsna/data/raw.py` | |
+| Cache format: reading/writing uint8 arrays, cache versioning | `src/rsna/data/cache.py` | |
+| Datasets and samplers for training (`torch.utils.data`) | `src/rsna/data/dataset.py` | |
+| Download from Kaggle to `Z:` | `src/rsna/preprocess/download.py` | `scripts/download.py` |
+| Preprocessing Pass: Raw Data → manifest → Cache | `src/rsna/preprocess/` | `scripts/preprocess.py` |
+| Derived Labels from Reports | `src/rsna/preprocess/reports.py` | `scripts/derive_labels.py` |
+| Model architectures (encoders, Study-level aggregation, heads) | `src/rsna/models/` | |
+| Training loop, losses, metrics (macro AUC), checkpointing | `src/rsna/train/` | `scripts/train.py --config configs/exp/NNN.yaml` |
+| Inference, TTA, ensembling, `submission.csv` writing and validation | `src/rsna/infer/` | `scripts/predict.py`, `notebooks/submission.ipynb` |
+| Per-experiment configs | `configs/exp/NNN-slug.yaml` | |
+| Prep Env definition | `env/windows-prep/environment.yml` | |
+| Training Container definition | `env/docker/Dockerfile`, `compose.yaml` | |
+| Tests (fast, synthetic tensors; no Raw Data) | `tests/test_<module>.py` | `python -m pytest` |
+| Experiment notes | `docs/experiments/NNN-slug.md` | template in `TEMPLATE.md` |
+
+Other directories: `notebooks/` is exploration only, never the sole home of logic. `cache/`, `checkpoints/`, `submissions/` are large local artefacts, git-ignored and read-denied. `.scratch/` is the local issue tracker.
 
 ## Working conventions
 

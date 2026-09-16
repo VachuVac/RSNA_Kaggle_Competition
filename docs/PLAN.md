@@ -25,7 +25,9 @@ Not done:
    - Set `KAGGLEHUB_CACHE` to `Z:`; test resumability on a tiny competition first.
    - Download to `Z:\Student\2025_Vachuska\RSNA\data`. 570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps.
    - Verify by file count (expect 819 640) and CSV row counts; do not trust silent success.
-2. **Training Container** (parallel with download): `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` only.
+2. **Training Container** (parallel with download, start as soon as the download is running): `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` at `/workspace` only, `--gpus all`.
+   - Build it as a dev container that also hosts **Claude Code** (Node + `claude` on top of the PyTorch image). Decision: all training and inference work is driven by an agent *inside* the container; the host agent handles only the Windows side (`Z:`, download, Preprocessing Pass). The container holds no secrets and cannot reach `Z:` or the user profile, so its blast radius is the repo directory.
+   - Fallback if the in-container agent misbehaves on this Docker Desktop install: run the agent on the host with the container as a plain runtime.
 3. **Data audit**: from `train.csv` / `train_series.csv` confirm Study count, Labelled vs Report-only split, Series per Study, plane/contrast distribution, Report languages. Record in `docs/experiments/000-data-audit.md`.
 4. **Preprocessing Pass**: decode → resize (start 256×256) → uint8 → `cache/`, parallel over 64 threads, paths built from `train_series.csv`. ~2–4 h. Write a manifest (parquet) so nothing ever walks `Z:` again.
 5. **Baseline**: per-Series 2.5D/3D encoder → Study-level aggregation → 12 sigmoids; CV split by Study; macro AUC. Submission notebook that runs offline in < 9 h.

@@ -23,7 +23,7 @@ def test_every_module_is_in_the_index():
     for path in modules():
         rel = path.relative_to(ROOT).as_posix()
         pkg = path.parent.relative_to(ROOT).as_posix() + "/"
-        if rel not in INDEX and pkg not in INDEX:
+        if f"`{rel}`" not in INDEX and f"`{pkg}`" not in INDEX:
             missing.append(rel)
     assert not missing, f"Add a row to the 'Finding code' index in CLAUDE.md for: {missing}"
 

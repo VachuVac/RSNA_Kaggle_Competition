@@ -29,11 +29,11 @@ Each one has cost hours or broken the machine. Details and reasons in `docs/envi
 - **Windows conda env** (`env/windows-prep/`): download and one-time preprocessing. The only thing that touches `Z:`.
 - **Docker container** (`env/docker/`): all training and inference development. Linux, 4× A5000, NCCL.
 
-Code that runs in both must not assume either OS; paths come from `configs/paths.yaml`, never hard-coded.
+Code that runs in both must not assume either OS; paths come from `configs/paths.yaml`, never hard-coded. `data/` and `preprocess/` import no `torch` at module level so the Prep Env can import them; `models/` and `train/` import it inside the functions that need it.
 
 ## Finding code
 
-Every concern has exactly one home, listed here. **Read this index first and open only the owning module**; search the tree only if the index has no entry, and then add one. When you create a module, add its line here in the same commit. When you find logic living outside its home, move it rather than extend it.
+Every concern has exactly one home, listed here. **Read this index first and open only the owning module**; search the tree only if the index has no entry, and then add one. When you create a module, add its line here in the same commit (`tests/test_index.py` fails otherwise). When you find logic living outside its home, move it rather than extend it. Keep this table flat until ~30 rows; then move a package's rows into a `CLAUDE.md` inside that package and leave one row here pointing at it.
 
 | Concern | Home | Entrypoint |
 |---|---|---|
@@ -54,13 +54,14 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Tests (fast, synthetic tensors; no Raw Data) | `tests/test_<module>.py` | `python -m pytest` |
 | Experiment notes | `docs/experiments/NNN-slug.md` | template in `TEMPLATE.md` |
 
-Other directories: `notebooks/` is exploration only, never the sole home of logic. `cache/`, `checkpoints/`, `submissions/` are large local artefacts, git-ignored and read-denied. `.scratch/` is the local issue tracker.
+Other directories: `notebooks/` is for exploration and plots; the second time a cell is copied, it becomes a function in its home module. Outputs are stripped on commit. Prefix a notebook with `NNN-` only when it belongs to experiment `NNN`. `cache/`, `checkpoints/`, `submissions/` are large local artefacts, git-ignored and read-denied. `.scratch/` is the local issue tracker.
 
 ## Working conventions
 
 - Commit small and often; the deadline is close and experiments must be reproducible from a commit + config.
 - Before a multi-hour run: checkpoint every epoch, log to `docs/experiments/`.
-- Validate any submission file against `docs/competition/sample_submission.csv` (same header, 12 label columns, one row per `StudyInstanceUID`).
+- An experiment is `NNN-slug`, the same id in `configs/exp/`, `docs/experiments/` and `checkpoints/`. `000` is the data audit. No external tracker.
+- Procedures that span several tools live in `.claude/skills/`; single-script usage lives in that script's `--help`. Validate any submission file with the `validate-submission` skill.
 - Prefer CV score over public LB; prevalence differs across train / public / private (see `docs/competition/README.md`).
 
 ## Agent skills

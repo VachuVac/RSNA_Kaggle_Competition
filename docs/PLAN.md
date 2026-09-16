@@ -35,10 +35,9 @@ Not done:
 
 ## Tooling to add once code exists
 
-- `.claude/skills/`: `run-experiment` (config → container run → `docs/experiments/` note), `validate-submission`, `smoke-test` (tiny subset end-to-end before any long run).
+- `.claude/skills/`: `run-experiment` (config → container run → `docs/experiments/` note) and `smoke-test` (tiny subset end-to-end before any long run), once their scripts exist. `validate-submission` is done.
 - A `PreToolUse` hook that tails training-script output so logs stay out of context.
-- Strip notebook outputs before commit (nbstripout).
-- Run `/setup-matt-pocock-skills` once to register `.scratch/` as the issue tracker.
+- Install pre-commit in the Prep Env (`pip install pre-commit && pre-commit install`) so nbstripout and ruff run on commit.
 
 ## Open questions
 

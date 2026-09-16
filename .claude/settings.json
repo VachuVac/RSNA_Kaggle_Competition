@@ -15,7 +15,10 @@
       "Read(./**/*.npy)",
       "Read(./**/*.dcm)",
       "Read(//Z:/**)",
-      "Bash(rm -rf *)"
+      "Bash(rm -rf *)",
+      "Read(~/.kaggle/**)",
+      "Read(./**/.env)",
+      "Read(./**/.env.*)"
     ]
   },
   "hooks": {

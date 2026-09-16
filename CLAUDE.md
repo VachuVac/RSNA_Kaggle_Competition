@@ -58,6 +58,7 @@ Other directories: `notebooks/` is for exploration and plots; the second time a 
 
 ## Working conventions
 
+- Code explains itself through names and structure. A comment earns its place only for a *why* the code cannot show: a gotcha, a constraint (cite the ADR or rule), a non-obvious choice. Everything longer lives in docs: each module opens with a docstring stating what it owns and how it fits (one paragraph); design reasoning goes to `docs/adr/`; results and what-was-tried go to `docs/experiments/`. Comments that restate the code, or narrate history, are deleted on sight.
 - Commit small and often; the deadline is close and experiments must be reproducible from a commit + config.
 - Before a multi-hour run: checkpoint every epoch, log to `docs/experiments/`.
 - An experiment is `NNN-slug`, the same id in `configs/exp/`, `docs/experiments/` and `checkpoints/`. `000` is the data audit. No external tracker.

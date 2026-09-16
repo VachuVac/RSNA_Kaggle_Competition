@@ -1,6 +1,6 @@
-<!-- Verbatim copy of the Kaggle competition page 'Overview' as of 2026-09-16. Source: https://www.kaggle.com/competitions/rsna-knee-abnormalities-detection -->
+<!-- Verbatim copy of the Kaggle competition page 'Overview' as of 2026-09-16. Source: https://www.kaggle.com/competitions/rsna-knee-abnormality-detection -->
 
-
+
 Overview
 A single knee scan can reveal a dozen different problems. In this competition, you are tasked to build machine learning models that detect a defined set of clinically important abnormalities on knee MRI examinations.
 Description

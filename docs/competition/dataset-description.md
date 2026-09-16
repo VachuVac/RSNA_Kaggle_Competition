@@ -1,6 +1,6 @@
-<!-- Verbatim copy of the Kaggle competition page 'Dataset Description' as of 2026-09-16. Source: https://www.kaggle.com/competitions/rsna-knee-abnormalities-detection -->
+<!-- Verbatim copy of the Kaggle competition page 'Dataset Description' as of 2026-09-16. Source: https://www.kaggle.com/competitions/rsna-knee-abnormality-detection -->
 
-
+
 Dataset Description
 Dataset Description
 This dataset contains knee MRI studies annotated for twelve common findings: ligament and meniscus injuries, three compartments of osteoarthritis, joint effusion, synovitis, Baker's cyst, bone contusion, and fracture. Each study comprises a collection of individual MRI sequences from a single scanning session formatted as DICOM series. Your task is to predict the per-study probability of each of the twelve findings.

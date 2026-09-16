@@ -26,7 +26,7 @@ The audit sections (Study counts, Series per Study, planes, languages) are fille
 cd D:\Vachuskuv_pruser\RSNA
 powershell -ExecutionPolicy Bypass -File scripts\download.ps1 -DryRun      # must end with exit=0
 powershell -ExecutionPolicy Bypass -File scripts\download.ps1              # full run; Ctrl+C after ~3 min
-(Get-Item Z:\Student\2025_Vachuska\RSNA\data\.kagglehub\competitions\rsna-knee-abnormalities-detection.archive).Length
+(Get-Item Z:\Student\2025_Vachuska\RSNA\data\.kagglehub\competitions\rsna-knee-abnormality-detection.archive).Length
 powershell -ExecutionPolicy Bypass -File scripts\download.ps1              # rerun: look for "Resuming download from N bytes"
 ```
 

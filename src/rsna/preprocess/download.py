@@ -16,7 +16,7 @@ from pathlib import Path, PureWindowsPath
 
 CACHE_VAR = "KAGGLEHUB_CACHE"
 SHARE_DRIVE = "Z:"
-COMPETITION = "rsna-knee-abnormalities-detection"
+COMPETITION = "rsna-knee-abnormality-detection"
 DRY_RUN_FILE = "sample_submission.csv"
 # The five competition CSVs; `tables` in configs/paths.yaml holds a local copy of exactly these.
 TABLE_FILES = ("train.csv", "train_series.csv", "test.csv", "test_series.csv", "sample_submission.csv")

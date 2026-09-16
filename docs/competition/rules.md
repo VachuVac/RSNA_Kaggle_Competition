@@ -1,6 +1,6 @@
-<!-- Verbatim copy of the Kaggle competition page 'Competition Rules' as of 2026-09-16. Source: https://www.kaggle.com/competitions/rsna-knee-abnormalities-detection -->
+<!-- Verbatim copy of the Kaggle competition page 'Competition Rules' as of 2026-09-16. Source: https://www.kaggle.com/competitions/rsna-knee-abnormality-detection -->
 
-
+
 Competition Rules
 ENTRY IN THIS COMPETITION CONSTITUTES YOUR ACCEPTANCE OF THESE OFFICIAL COMPETITION RULES.
 See Section 3.18 for defined terms
@@ -14,7 +14,7 @@ The Radiological Society of North America
 3. COMPETITION SPONSOR ADDRESS
 820 Jorie Blvd # 200, Oak Brook, IL 60523
 4. COMPETITION WEBSITE
-https://www.kaggle.com/competitions/rsna-knee-abnormalities-detection
+https://www.kaggle.com/competitions/rsna-knee-abnormality-detection
 5. TOTAL PRIZES AVAILABLE: $77,000
 Main LeaderboardFirst Prize: $9,000Second Prize: $7,000Third Prize: $6,500Fourth Prize: $6,000Fifth Prize: $5,500Sixth Prize: $5,000Seventh Prize: $5,000Eighth Prize: $5,000Ninth Prize: $5,000Tenth Prize: $5,000
 Efficiency TrackFirst Efficiency Prize: $7,000Second Efficiency Prize: $6,000Third Efficiency Prize: $5,000

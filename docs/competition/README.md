@@ -2,7 +2,7 @@
 
 Verbatim page copies (2026-09-16): `overview.md`, `dataset-description.md`, `rules.md`. Originals in `source/`. This file is the short version.
 
-**URL**: https://www.kaggle.com/competitions/rsna-knee-abnormalities-detection
+**URL**: https://www.kaggle.com/competitions/rsna-knee-abnormality-detection
 
 ## Timeline (all 23:59 UTC)
 

@@ -23,9 +23,9 @@ container:
   submissions: '/workspace/submissions'
 
 kaggle:
-  raw: '/kaggle/input/rsna-knee-abnormalities-detection'
+  raw: '/kaggle/input/rsna-knee-abnormality-detection'
   repo: '/kaggle/working'
   cache: '/kaggle/working/cache'
-  tables: '/kaggle/input/rsna-knee-abnormalities-detection'  # the CSVs are already on local disk here
+  tables: '/kaggle/input/rsna-knee-abnormality-detection'  # the CSVs are already on local disk here
   checkpoints: '/kaggle/input'                     # weights arrive as an attached Kaggle dataset
   submissions: '/kaggle/working'

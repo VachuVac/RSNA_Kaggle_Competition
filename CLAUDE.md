@@ -47,3 +47,17 @@ Code that runs in both must not assume either OS; paths come from `configs/paths
 - Before a multi-hour run: checkpoint every epoch, log to `docs/experiments/`.
 - Validate any submission file against `docs/competition/sample_submission.csv` (same header, 12 label columns, one row per `StudyInstanceUID`).
 - Prefer CV score over public LB; prevalence differs across train / public / private (see `docs/competition/README.md`).
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown: issues and specs live as files under `.scratch/<feature>/` (git-ignored). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `CONTEXT.md` at the root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.

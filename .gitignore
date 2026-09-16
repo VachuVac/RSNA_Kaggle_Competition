@@ -1,0 +1,51 @@
+# Large local artefacts (never committed; see CLAUDE.md "Layout")
+cache/
+checkpoints/
+submissions/
+/data/
+*.npy
+*.npz
+*.parquet
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.dcm
+
+# Local issue tracker for the engineering skills
+.scratch/
+
+# Per-machine agent config (shared config is .claude/settings.json)
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+.conda/
+
+# Notebooks: keep outputs out of git
+.ipynb_checkpoints/
+
+# Logs and experiment trackers
+logs/
+runs/
+wandb/
+mlruns/
+lightning_logs/
+
+# Secrets
+.env
+kaggle.json
+*.key
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,98 @@
+# Environment
+
+The machine, its drives, Docker, and the measured facts that shaped the architecture. Facts verified on 2026-09-16 unless dated otherwise. Decisions built on them are in `docs/adr/`.
+
+## Machine
+
+| | |
+|---|---|
+| OS | Windows Server 2022 Standard (10.0.20348) |
+| Hardware | Supermicro AS-4124GS-TNR, physical |
+| CPU | 2× AMD EPYC 7F52 16-core: 32 cores / 64 threads |
+| RAM | ~576 GB |
+| GPU | 4× NVIDIA RTX A5000, 24 GB each, **WDDM** driver model |
+| NVIDIA driver | 573.24 → **CUDA 12.8 ceiling** for containers |
+| User | `ms\vachuvac`, **not an administrator** |
+| Python (host) | `E:\ProgramData\anaconda3` (conda, Python 3.12) |
+
+## Drives
+
+| Drive | Type | Free | Use |
+|---|---|---|---|
+| `C:` | local, system | ~19 GB | avoid; nearly full |
+| `D:` | local | ~211 GB | **working root** `D:\Vachuskuv_pruser` |
+| `E:` | local | ~20 GB | too small; hosts anaconda |
+| `F:` | local | ~128 GB | **off-limits** (someone else's, by agreement) |
+| `Z:` | SMB share `\\147.32.72.106\16122` | ~25 TB | **raw data only** |
+
+## Where things live
+
+| What | Path |
+|---|---|
+| Code, docs, configs, notebooks | `D:\Vachuskuv_pruser\RSNA` |
+| Cache (preprocessed, ~54–84 GB) | `D:\Vachuskuv_pruser\RSNA\cache` |
+| Checkpoints, submissions | `D:\Vachuskuv_pruser\RSNA\checkpoints`, `...\submissions` |
+| Docker WSL virtual disk | `D:\Vachuskuv_pruser\DockerDesktopWSL` |
+| **Raw Data (570 GB, single copy)** | `Z:\Student\2025_Vachuska\RSNA\data` |
+| kagglehub cache | `Z:\Student\2025_Vachuska\RSNA\data\.kagglehub` (set `KAGGLEHUB_CACHE`) |
+| Docker CLI | `C:\Users\vachuvac\AppData\Local\Programs\DockerDesktop\resources\bin\docker.exe` |
+| Docker settings | `C:\Users\vachuvac\AppData\Roaming\Docker\settings-store.json` |
+
+## Measured disk performance (2026-09-16)
+
+| Operation | `Z:` (SMB) | local | Penalty |
+|---|---|---|---|
+| Sequential read | 104 MB/s | 1648 MB/s | 16× |
+| Sequential write | 85 MB/s | 274 MB/s | 3× |
+| Create small files | 140/s | 2026/s | 14× |
+| `stat()` | 305/s | 22 100/s | **72×** |
+| Open + read small file | 71/s | 905/s | 13× |
+| Hardlinks / symlinks | yes / no (needs admin) | yes / no | |
+
+`Z:` is bandwidth-adequate (~1 Gbps saturated) but **latency-bound**. Anything touching many small files on `Z:` (per-slice reads, directory walks, conda envs) is slow by 1–2 orders of magnitude. Reduce round-trips; bandwidth is not the lever.
+
+## Docker Desktop
+
+- v4.91.0, engine 29.8.0, per-user install, WSL2 backend. Officially unsupported on Windows Server, but works.
+- Engine sees 64 CPUs, ~283 GB RAM.
+- **GPU passthrough works**: `docker run --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi` lists all four A5000s. Works because GPUs are WDDM; TCC GPUs are invisible to WSL2.
+- The WSL VM mounts `C:`, `D:`, `E:`, `F:` only. `Z:` is a per-user mapped drive (DriveType=4) and is **not** visible; a bind mount of a `Z:` path **silently mounts an empty directory**. If a container sees no data, check this first.
+- Virtual disk (`CustomWslDistroDir`) must be on a local drive. Pointing it at `Z:` fails with `Wsl/Service/RegisterDistro/MountDisk/HNS/E_ACCESSDENIED` and a restart loop (hit once, 2026-09-16).
+- The VHDX is sparse and its size limit cannot be capped on the WSL2 backend. It grows and never shrinks; `docker system prune` frees space inside it only. Budget ~40 GB; watch "Disk: X GB used" in the Docker status bar.
+
+### Docker disk budget
+
+| Component | Size |
+|---|---|
+| `pytorch/pytorch:2.14.0-cuda12.6-cudnn9-runtime` | 9–10 GB (the `devel` tag is ~30 GB: avoid) |
+| Our layer (Jupyter, MONAI, timm, OpenCV, …) | 2–3 GB |
+| Writable layer, logs, BuildKit cache, WSL system distro | 3–7 GB |
+| Working total / safe allocation | ~15–20 GB / ~40 GB |
+
+## CUDA ceiling
+
+Driver 573.24 rejects any container needing CUDA ≥ 12.9:
+
+```
+nvidia-container-cli: requirement error: unsatisfied condition: cuda>=12.9
+```
+
+Raising the driver needs admin. Most current Docker Hub images are CUDA 13.x and unusable here. **Pin every image to CUDA ≤ 12.8.** Confirmed working: `nvidia/cuda:12.6.3-base-ubuntu22.04`, `pytorch/pytorch:2.14.0-cuda12.6-cudnn9-runtime`.
+
+The host CUDA *toolkits* (v12.1, v12.8 under `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\`) are irrelevant: containers ship their own runtime and need only the driver, injected by WSL from `/usr/lib/wsl/lib`. `nvidia-smi`'s header (driver + max supported CUDA) sets the ceiling; `nvcc --version` does not.
+
+## Windows gotchas
+
+- **260-char path limit**: `Study UID / Series UID / SOP UID.dcm` nesting is long. Keep roots short; enable long-path support if it bites.
+- Symlinks need admin. Hardlinks work on both `D:` and `Z:`.
+- Docker's WSL VM inherits no mapped drives and no user credentials.
+
+## Cache sizing (820k Slices)
+
+| Target | Format | Est. size |
+|---|---|---|
+| 224×224 | uint8 `.npy` | ~41 GB |
+| **256×256** | **uint8 `.npy`** | **~54 GB (recommended start)** |
+| 320×320 | uint8 `.npy` | ~84 GB |
+| 384×384 | uint8 `.npy` | ~121 GB (tight) |
+| 256×256 | JPEG q90 | ~15 GB |

@@ -1,0 +1,24 @@
+# Prep Env: the Windows conda environment that downloads Raw Data to Z: and runs the
+# Preprocessing Pass. Loose specs; the frozen state is requirements.lock.txt.
+# Build with create.ps1 (sets the D: prefix and package cache). No `name`/`prefix` here.
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - kagglehub
+      - kaggle
+      - pydicom
+      - pylibjpeg
+      - pylibjpeg-libjpeg
+      - pylibjpeg-openjpeg
+      - numpy
+      - pandas
+      - pyarrow
+      - pillow
+      - pyyaml
+      - pytest
+      - ruff
+      - pre-commit

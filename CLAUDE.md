@@ -49,7 +49,7 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Training loop, losses, metrics (macro AUC), checkpointing | `src/rsna/train/` | `scripts/train.py --config configs/exp/NNN.yaml` |
 | Inference, TTA, ensembling, `submission.csv` writing and validation | `src/rsna/infer/` | `scripts/predict.py`, `notebooks/submission.ipynb` |
 | Per-experiment configs | `configs/exp/NNN-slug.yaml` | |
-| Prep Env definition | `env/windows-prep/environment.yml` | |
+| Prep Env definition: create script, loose yml, frozen lock | `env/windows-prep/` | `env/windows-prep/create.ps1` |
 | Training Container definition | `env/docker/Dockerfile`, `compose.yaml` | |
 | Tests (fast, synthetic tensors; no Raw Data) | `tests/test_<module>.py` | `python -m pytest` |
 | Experiment notes | `docs/experiments/NNN-slug.md` | template in `TEMPLATE.md` |

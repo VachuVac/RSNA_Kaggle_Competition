@@ -33,6 +33,8 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 | Cache (preprocessed, ~54–84 GB) | `D:\Vachuskuv_pruser\RSNA\cache` |
 | Checkpoints, submissions | `D:\Vachuskuv_pruser\RSNA\checkpoints`, `...\submissions` |
 | Docker WSL virtual disk | `D:\Vachuskuv_pruser\DockerDesktopWSL` |
+| Prep Env (conda prefix) | `D:\Vachuskuv_pruser\envs\rsna-prep` (built by `env/windows-prep/create.ps1`) |
+| conda / pip package caches | `D:\Vachuskuv_pruser\conda\pkgs`, `D:\Vachuskuv_pruser\conda\pip-cache` |
 | **Raw Data (570 GB, single copy)** | `Z:\Student\2025_Vachuska\RSNA\data` |
 | kagglehub cache | `Z:\Student\2025_Vachuska\RSNA\data\.kagglehub` (set `KAGGLEHUB_CACHE`) |
 | Docker CLI | `C:\Users\vachuvac\AppData\Local\Programs\DockerDesktop\resources\bin\docker.exe` |

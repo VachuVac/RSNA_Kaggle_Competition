@@ -11,18 +11,18 @@ Done:
 - CUDA ceiling established (≤ 12.8). Base images confirmed.
 - `Z:` cleaned of stale Docker files.
 - Repo structure created; competition docs captured under `docs/competition/`. Conventions researched in `docs/research/agentic-repo-structure.md`.
+- Prep Env built at `D:\Vachuskuv_pruser\envs\rsna-prep` by `env/windows-prep/create.ps1` (re-runnable; loose `environment.yml`, frozen `requirements.lock.txt`). `pre-commit` hooks installed, revisions pinned.
 - `rsna.config.load_paths()` (profile from argument or `RSNA_ENV`; `container.raw` is `None`) and `rsna.data.raw` (Series/Slice paths from identifiers, Slice listing via manifest). `configs/paths.yaml` now has `tables` in every profile and `windows.raw` points at the post-download `data/raw` layout.
 
 Not done:
 - No Kaggle API token (`~/.kaggle/kaggle.json` absent).
 - Competition rules not yet accepted on the site (download 403s without it).
-- No environments built, nothing downloaded. Milestone 1 issue 01 (Prep Env) in progress.
+- Training Container not built; nothing downloaded.
 
 ## Milestones
 
 1. **Unblock the download** (critical path, start first)
    - Accept rules on Kaggle; create API token.
-   - Build the Prep Env (`env/windows-prep/environment.yml`).
    - Set `KAGGLEHUB_CACHE` to `Z:`; test resumability on a tiny competition first.
    - Download to `Z:\Student\2025_Vachuska\RSNA\data`, then rename the extracted tree to `data\raw` (= `windows.raw` in `configs/paths.yaml`). 570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps.
    - Verify by file count (expect 819 640) and CSV row counts; do not trust silent success.
@@ -40,7 +40,6 @@ Not done:
 
 - `.claude/skills/`: `run-experiment` (config → container run → `docs/experiments/` note) and `smoke-test` (tiny subset end-to-end before any long run), once their scripts exist. `validate-submission` is done.
 - A `PreToolUse` hook that tails training-script output so logs stay out of context.
-- Install `ruff` and `pre-commit` in the Prep Env (`pre-commit install`, then `pre-commit autoupdate` to pin verified hook revisions) so nbstripout and ruff run on commit and the format-on-edit hook becomes active.
 
 ## Open questions
 

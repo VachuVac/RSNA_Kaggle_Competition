@@ -9,7 +9,29 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow' -q --import-mode=importlib"
+markers = ["slow: needs CUDA or the Cache"]
 
 [tool.ruff]
 line-length = 110
+target-version = "py311"
 src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+extend-select = ["E501", "W505", "D", "ANN", "ERA", "TD", "T20", "N", "PL", "NPY", "PD", "TID252"]
+# D105/D107: magic methods and __init__ need no docstring. PLR0913: ML signatures have many knobs.
+# PLR2004: magic numbers are config values. TD003: no issue-tracker links.
+ignore = ["D105", "D107", "ANN401", "PLR0913", "PLR2004", "TD003"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.pycodestyle]
+max-doc-length = 100
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "ANN", "PLR"]
+"scripts/**" = ["T20"]
+
+[tool.ruff.format]
+docstring-code-format = true

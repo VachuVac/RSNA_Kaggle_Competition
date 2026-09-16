@@ -32,6 +32,17 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v ruff >/dev/null 2>&1 || exit 0; f=$(jq -r '.tool_input.file_path'); case \"$f\" in *.py) ruff check --fix -q \"$f\"; ruff format -q \"$f\";; esac"
+          }
+        ]
+      }
     ]
   }
 }

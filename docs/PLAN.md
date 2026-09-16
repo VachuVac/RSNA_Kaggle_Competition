@@ -37,7 +37,7 @@ Not done:
 
 - `.claude/skills/`: `run-experiment` (config → container run → `docs/experiments/` note) and `smoke-test` (tiny subset end-to-end before any long run), once their scripts exist. `validate-submission` is done.
 - A `PreToolUse` hook that tails training-script output so logs stay out of context.
-- Install pre-commit in the Prep Env (`pip install pre-commit && pre-commit install`) so nbstripout and ruff run on commit.
+- Install `ruff` and `pre-commit` in the Prep Env (`pre-commit install`, then `pre-commit autoupdate` to pin verified hook revisions) so nbstripout and ruff run on commit and the format-on-edit hook becomes active.
 
 ## Open questions
 

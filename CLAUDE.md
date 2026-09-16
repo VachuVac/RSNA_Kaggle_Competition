@@ -58,12 +58,10 @@ Other directories: `notebooks/` is for exploration and plots; the second time a 
 
 ## Working conventions
 
-- Code explains itself through names and structure. A comment earns its place only for a *why* the code cannot show: a gotcha, a constraint (cite the ADR or rule), a non-obvious choice. Everything longer lives in docs: each module opens with a docstring stating what it owns and how it fits (one paragraph); design reasoning goes to `docs/adr/`; results and what-was-tried go to `docs/experiments/`. Comments that restate the code, or narrate history, are deleted on sight.
+- Coding conventions live in `.claude/rules/` and load when matching files are opened: `python.md` (style, comments, typing), `tests.md`, `configs.md` (experiment identity, config-only knobs), `torch.md` (seeding, layout, checkpoints), plus `inference.md` and `preprocess.md` (environment constraints). Each rule lives in exactly one file.
 - Commit small and often; the deadline is close and experiments must be reproducible from a commit + config.
-- Before a multi-hour run: checkpoint every epoch, log to `docs/experiments/`.
-- An experiment is `NNN-slug`, the same id in `configs/exp/`, `docs/experiments/` and `checkpoints/`. `000` is the data audit. No external tracker.
-- Procedures that span several tools live in `.claude/skills/`; single-script usage lives in that script's `--help`. Validate any submission file with the `validate-submission` skill.
 - Prefer CV score over public LB; prevalence differs across train / public / private (see `docs/competition/README.md`).
+- Procedures that span several tools live in `.claude/skills/`; single-script usage lives in that script's `--help`. Validate any submission file with the `validate-submission` skill.
 
 ## Agent skills
 

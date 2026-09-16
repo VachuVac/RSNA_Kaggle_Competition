@@ -37,7 +37,7 @@ When `download.ps1` ends with `exit=0`, the agent runs, in the Prep Env:
 
 ```powershell
 D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scripts\download_finalize.py
-D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scriptsuild_manifest.py     # one walk of Z:, writes cache\manifest.parquet, exit 1 if a Series is missing
+D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scripts\build_manifest.py     # one walk of Z:, writes cache\manifest.parquet, exit 1 if a Series is missing
 ```
 
 ### Outcome

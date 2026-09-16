@@ -121,7 +121,7 @@ def test_series_on_disk_but_not_in_table_is_extra(raw):
 
     assert report.extra_series == [("train", "1", "b")]
     assert report.missing_series == []
-    assert report.ok  # extra Slices never block; only missing ones do
+    assert report.ok  # extra Series never block; only missing ones do
 
 
 def test_study_with_every_series_absent_is_listed(raw):
@@ -159,6 +159,6 @@ def test_report_formats_the_headline_numbers(raw):
 
     text = verify_manifest(build_manifest(raw), table, expected_files=6).format()
 
-    assert "5" in text and "6" in text
-    assert "train/2/d" in text
-    assert "missing" in text.lower()
+    assert "files on disk: 5 (expected 6; MISMATCH)" in text
+    assert "Series in table but missing on disk: 1\n  train/2/d" in text
+    assert text.endswith("verdict: MISSING SERIES")

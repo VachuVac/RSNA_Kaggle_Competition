@@ -11,8 +11,10 @@ manifest is reused unless `--rebuild` is given, so re-running the verification i
 """
 
 import argparse
+import logging
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
@@ -30,6 +32,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", default=None, help="paths profile (default: $RSNA_ENV or windows)")
     parser.add_argument("--paths", type=Path, default=DEFAULT_PATHS_YAML, help="paths YAML (tests only)")
     args = parser.parse_args(argv)
+    # Surfaces the builder's warning about skipped non-.dcm entries.
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s %(message)s"
+    )  # surfaces skipped non-.dcm entries
 
     paths = load_paths(args.profile, args.paths)
     if paths.raw is None:
@@ -39,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if manifest_path.is_file() and not args.rebuild:
         manifest = mf.read_manifest(manifest_path)
-        print(f"reusing {manifest_path} ({len(manifest):,} rows); pass --rebuild to walk again")
+        built = datetime.fromtimestamp(manifest_path.stat().st_mtime, tz=UTC).isoformat(timespec="seconds")
+        print(f"reusing {manifest_path} built {built} ({len(manifest):,} rows); pass --rebuild to walk again")
     else:
         started = time.perf_counter()
         manifest = mf.build_manifest(paths.raw)

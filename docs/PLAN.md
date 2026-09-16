@@ -12,6 +12,7 @@ Done:
 - `Z:` cleaned of stale Docker files.
 - Repo structure created; competition docs captured under `docs/competition/`. Conventions researched in `docs/research/agentic-repo-structure.md`.
 - Prep Env built at `D:\Vachuskuv_pruser\envs\rsna-prep` by `env/windows-prep/create.ps1` (re-runnable; loose `environment.yml`, frozen `requirements.lock.txt`). `pre-commit` hooks installed, revisions pinned.
+- Download tooling: `scripts/download.ps1 [-DryRun]` sets `KAGGLEHUB_CACHE` from `configs/paths.yaml`, runs `scripts/download.py` in the Prep Env and appends to `logs/download.log`. The guard (`rsna.preprocess.download.resolve_kagglehub_cache`) refuses anything not on `Z:`. `Z:\Student\2025_Vachuska\RSNA\data` created. Dry run reaches Kaggle and gets 403 until the token exists and rules are accepted.
 - `rsna.config.load_paths()` (profile from argument or `RSNA_ENV`; `container.raw` is `None`) and `rsna.data.raw` (Series/Slice paths from identifiers, Slice listing via manifest). `configs/paths.yaml` now has `tables` in every profile and `windows.raw` points at the post-download `data/raw` layout.
 
 Not done:
@@ -23,7 +24,7 @@ Not done:
 
 1. **Unblock the download** (critical path, start first)
    - Accept rules on Kaggle; create API token.
-   - Set `KAGGLEHUB_CACHE` to `Z:`; test resumability on a tiny competition first.
+   - Run `scripts\download.ps1 -DryRun` (fetches `sample_submission.csv` only) to confirm auth and the `Z:` cache; then the full run without the flag.
    - Download to `Z:\Student\2025_Vachuska\RSNA\data`, then rename the extracted tree to `data\raw` (= `windows.raw` in `configs/paths.yaml`). 570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps.
    - Verify by file count (expect 819 640) and CSV row counts; do not trust silent success.
 2. **Training Container** (parallel with download, start as soon as the download is running): `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` at `/workspace` only, `--gpus all`.

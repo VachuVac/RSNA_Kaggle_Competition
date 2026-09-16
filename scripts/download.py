@@ -1,8 +1,9 @@
 """Download the competition from Kaggle into the kagglehub cache on Z:.
 
 Refuses to run unless KAGGLEHUB_CACHE passes the guard in rsna.preprocess.download
-(CLAUDE.md hard rule 5). Use scripts/download.ps1 to set the variable from configs/paths.yaml
-and keep a log; run this directly only with the variable already exported.
+(CLAUDE.md hard rule 5), and refuses a full download once `windows.raw` exists. Use
+scripts/download.ps1 to set the variable from configs/paths.yaml and keep a log; run this
+directly only with the variable already exported.
 
 Usage:
     python scripts/download.py --dry-run   # fetches only sample_submission.csv
@@ -13,6 +14,7 @@ import argparse
 import os
 import sys
 
+from rsna.config import load_paths
 from rsna.preprocess import download
 
 
@@ -29,6 +31,13 @@ def main(argv: list[str] | None = None) -> int:
         cache = download.resolve_kagglehub_cache(os.environ)
     except OSError as exc:
         print(f"Refusing to download: {exc}", file=sys.stderr)
+        return 2
+
+    # After download_finalize.py the tree is gone from the cache, and kagglehub would happily
+    # fetch all 570 GB again: refuse unless Raw Data is genuinely absent.
+    raw = load_paths("windows").raw
+    if not args.dry_run and raw is not None and raw.exists():
+        print(f"Refusing to download: Raw Data already exists at {raw}", file=sys.stderr)
         return 2
 
     mode = "dry run" if args.dry_run else "full download"

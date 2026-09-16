@@ -29,6 +29,10 @@ $LogDir = Join-Path $Repo "logs"
 $Log = Join-Path $LogDir "download.log"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
+# kagglehub reports progress through tqdm; PowerShell turns every carriage return into a log
+# line, so throttle the bar to one line per minute (tqdm reads TQDM_* as defaults).
+$env:TQDM_MININTERVAL = "60"
+
 $env:KAGGLEHUB_CACHE = & $Python -c "from rsna.config import load_paths; print(load_paths('windows').kagglehub_cache)"
 if ($LASTEXITCODE -ne 0 -or -not $env:KAGGLEHUB_CACHE) { throw "Could not read windows.kagglehub_cache from configs/paths.yaml" }
 

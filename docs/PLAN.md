@@ -13,6 +13,8 @@ Done:
 - Repo structure created; competition docs captured under `docs/competition/`. Conventions researched in `docs/research/agentic-repo-structure.md`.
 - Prep Env built at `D:\Vachuskuv_pruser\envs\rsna-prep` by `env/windows-prep/create.ps1` (re-runnable; loose `environment.yml`, frozen `requirements.lock.txt`). `pre-commit` hooks installed, revisions pinned.
 - Download tooling: `scripts/download.ps1 [-DryRun]` sets `KAGGLEHUB_CACHE` from `configs/paths.yaml`, runs `scripts/download.py` in the Prep Env and appends to `logs/download.log`. The guard (`rsna.preprocess.download.resolve_kagglehub_cache`) refuses anything not on `Z:`. `Z:\Student\2025_Vachuska\RSNA\data` created. Dry run reaches Kaggle and gets 403 until the token exists and rules are accepted.
+- Download runbook and finalisation: `docs/experiments/000-data-audit.md` has the exact commands (dry run, 3-minute interruption test, full run) and the outcome table. `scripts/download_finalize.py` renames the extracted tree to `windows.raw`, copies the five CSVs to `windows.tables` and proves `train.csv` opens from there. `scripts/download.py` refuses a full run once `windows.raw` exists (kagglehub would re-fetch 570 GB).
+- kagglehub 1.0.2 mechanics (from its source): one `.archive` zip then `zipfile` extraction, ~2× 570 GB transient on `Z:`; resume works iff Kaggle sends `Accept-Ranges: bytes`. The interruption test decides.
 - `rsna.config.load_paths()` (profile from argument or `RSNA_ENV`; `container.raw` is `None`) and `rsna.data.raw` (Series/Slice paths from identifiers, Slice listing via manifest). `configs/paths.yaml` now has `tables` in every profile and `windows.raw` points at the post-download `data/raw` layout.
 
 Not done:
@@ -25,7 +27,7 @@ Not done:
 1. **Unblock the download** (critical path, start first)
    - Accept rules on Kaggle; create API token.
    - Run `scripts\download.ps1 -DryRun` (fetches `sample_submission.csv` only) to confirm auth and the `Z:` cache; then the full run without the flag.
-   - Download to `Z:\Student\2025_Vachuska\RSNA\data`, then rename the extracted tree to `data\raw` (= `windows.raw` in `configs/paths.yaml`). 570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps.
+   - Follow the runbook in `docs/experiments/000-data-audit.md`: interruption test, full run (570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps, plus ~3–5 h extraction), then `scripts/download_finalize.py`.
    - Verify by file count (expect 819 640) and CSV row counts; do not trust silent success.
 2. **Training Container** (parallel with download, start as soon as the download is running): `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` at `/workspace` only, `--gpus all`.
    - Build it as a dev container that also hosts **Claude Code** (Node + `claude` on top of the PyTorch image). Decision: all training and inference work is driven by an agent *inside* the container; the host agent handles only the Windows side (`Z:`, download, Preprocessing Pass). The container holds no secrets and cannot reach `Z:` or the user profile, so its blast radius is the repo directory.
@@ -44,7 +46,7 @@ Not done:
 
 ## Open questions
 
-- Does `kagglehub` resume a partial 570 GB download cleanly, or is the Kaggle CLI safer? Does it need ~2× transient space (zip + extracted)?
+- Does Kaggle send `Accept-Ranges: bytes` for the bundle, so kagglehub's resume path is taken? (Transient space: yes, ~2×; `Z:` has room.) Answered by the interruption test.
 - Actual Study count and Labelled vs Report-only split (decides how much the Derived Label path matters).
 - What does a 9 h offline notebook budget allow for ~1300 Studies × several Series? Sets the inference cost ceiling per Study.
 - Which Series (plane × contrast) carry which Findings? Drives Series selection and per-Finding heads.

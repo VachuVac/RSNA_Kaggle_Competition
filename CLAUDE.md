@@ -42,7 +42,7 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Raw Data access: building Slice paths from the manifest, DICOM decode | `src/rsna/data/raw.py` | |
 | Cache format: reading/writing uint8 arrays, cache versioning | `src/rsna/data/cache.py` | |
 | Datasets and samplers for training (`torch.utils.data`) | `src/rsna/data/dataset.py` | |
-| Download from Kaggle to `Z:` (`KAGGLEHUB_CACHE` guard, dry run) | `src/rsna/preprocess/download.py` | `scripts/download.ps1` (launcher: Prep Env + log) → `scripts/download.py` |
+| Download from Kaggle to `Z:` (`KAGGLEHUB_CACHE` guard, dry run), promotion to `data/raw` + local tables | `src/rsna/preprocess/download.py` | `scripts/download.ps1` (launcher: Prep Env + log) → `scripts/download.py`; then `scripts/download_finalize.py` |
 | Preprocessing Pass: Raw Data → manifest → Cache | `src/rsna/preprocess/` | `scripts/preprocess.py` |
 | Derived Labels from Reports | `src/rsna/preprocess/reports.py` | `scripts/derive_labels.py` |
 | Model architectures (encoders, Study-level aggregation, heads) | `src/rsna/models/` | |

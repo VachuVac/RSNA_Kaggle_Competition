@@ -1,19 +1,25 @@
 """Download the competition from Kaggle into the kagglehub cache on the share.
 
 Owns the `KAGGLEHUB_CACHE` guard (CLAUDE.md hard rule 5: the cache must sit on `Z:`
-before any download, because kagglehub's default lands on the nearly full `C:`) and the
-two kagglehub calls the download script makes. kagglehub is imported only inside
-`fetch()`, after the guard has passed, so a misconfigured process never reaches Kaggle.
+before any download, because kagglehub's default lands on the nearly full `C:`), the
+two kagglehub calls the download script makes, and the one-time `finalize()` that turns
+kagglehub's cache layout into the stable Raw Data path plus a local copy of the tables.
+kagglehub is imported only inside `fetch()`, after the guard has passed, so a
+misconfigured process never reaches Kaggle.
 """
 
 import os
+import shutil
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
 CACHE_VAR = "KAGGLEHUB_CACHE"
 SHARE_DRIVE = "Z:"
 COMPETITION = "rsna-knee-abnormalities-detection"
 DRY_RUN_FILE = "sample_submission.csv"
+# The five competition CSVs; `tables` in configs/paths.yaml holds a local copy of exactly these.
+TABLE_FILES = ("train.csv", "train_series.csv", "test.csv", "test_series.csv", "sample_submission.csv")
 
 
 class DownloadError(RuntimeError):
@@ -86,3 +92,56 @@ def fetch(competition: str = COMPETITION, *, dry_run: bool = False) -> Path:
         kagglehub_exceptions.DataCorruptionError,
     ) as exc:
         raise DownloadError(f"{type(exc).__name__}: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class FinalizeResult:
+    """What `finalize()` did. `renamed` is False when the Raw Data path already existed."""
+
+    raw: Path
+    tables: Path
+    renamed: bool
+
+
+def finalize(cache: Path, raw: Path, tables: Path, *, competition: str = COMPETITION) -> FinalizeResult:
+    """Promote a finished kagglehub download to the Raw Data path and copy the tables locally.
+
+    kagglehub extracts into `<cache>/competitions/<competition>/` and marks success with a
+    sibling `<competition>.complete`. This renames that tree to `raw` (same drive, so it is
+    a metadata operation regardless of size), drops the marker, and copies `TABLE_FILES`
+    from `raw` into `tables`, creating it if needed. Nothing is walked (CLAUDE.md hard rule 2)
+    and nothing but the tables leaves the share (hard rule 1). Safe to rerun: once `raw`
+    exists and the cache tree is gone, only the table copy repeats.
+
+    Raises:
+        DownloadError: the download is not marked complete, its archive still exists (an
+            extraction was interrupted), a table is missing from the tree, or both `raw`
+            and the cache tree exist (ambiguous; resolve by hand).
+    """
+    # kagglehub 1.0.2 layout: tree, its archive and its completion marker are siblings.
+    tree = cache / "competitions" / competition
+    archive = tree.with_name(f"{competition}.archive")
+    marker = tree.with_name(f"{competition}.complete")
+    renamed = False
+    if tree.exists():
+        if raw.exists():
+            raise DownloadError(f"both {raw} and {tree} exist; remove one before finalizing")
+        if not marker.exists():
+            raise DownloadError(f"{tree} is not marked complete by kagglehub; rerun the download first")
+        if archive.exists():
+            raise DownloadError(f"{competition}.archive is still next to {tree}: extraction was interrupted")
+        missing = [name for name in TABLE_FILES if not (tree / name).is_file()]
+        if missing:
+            raise DownloadError(f"{tree} lacks the tables {missing}; this is not the competition bundle")
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        tree.rename(raw)
+        # A marker with no tree makes kagglehub's next run re-download everything.
+        marker.unlink()
+        renamed = True
+    elif not raw.exists():
+        raise DownloadError(f"neither {raw} nor {tree} exists; nothing to finalize")
+
+    tables.mkdir(parents=True, exist_ok=True)
+    for name in TABLE_FILES:
+        shutil.copyfile(raw / name, tables / name)
+    return FinalizeResult(raw=raw, tables=tables, renamed=renamed)

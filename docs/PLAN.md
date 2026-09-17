@@ -4,7 +4,7 @@ Living document: current state, what is next, what is unknown. Update when state
 
 **Deadline**: final submission 2026-10-22 23:59 UTC (~5 weeks from 2026-09-16). Rules must be accepted on Kaggle by 2026-10-15.
 
-## State (2026-09-16)
+## State (2026-09-17)
 
 Done:
 - Docker Desktop working with WSL2 backend, VHDX on `D:`, GPU verified in-container (4× A5000).
@@ -16,27 +16,25 @@ Done:
 - Download runbook and finalisation: `docs/experiments/000-data-audit.md` has the exact commands (dry run, 3-minute interruption test, full run) and the outcome table. `scripts/download_finalize.py` renames the extracted tree to `windows.raw`, copies the five CSVs to `windows.tables` and proves `train.csv` opens from there. `scripts/download.py` refuses a full run once `windows.raw` exists (kagglehub would re-fetch 570 GB).
 - kagglehub 1.0.2 mechanics (from its source): one `.archive` zip then `zipfile` extraction, ~2× 570 GB transient on `Z:`. Interruption test 2026-09-16: kagglehub **resumes** (Range request from the partial archive). Archive is 247 GB compressed, ~38 MB/s.
 - `rsna.config.load_paths()` (profile from argument or `RSNA_ENV`; `container.raw` is `None`) and `rsna.data.raw` (Series/Slice paths from identifiers, Slice listing via manifest). `configs/paths.yaml` now has `tables` in every profile and `windows.raw` points at the post-download `data/raw` layout.
-- Manifest builder and verifier (`rsna.preprocess.manifest`, `scripts/build_manifest.py`): one `os.scandir` walk of `windows.raw` → `cache/manifest.parquet` (split, Study, Series, SOP, relpath, size); report vs `train_series.csv` + `test_series.csv` (`rsna.data.tables.load_series_table`) with missing/extra Series, Studies with no Series, Slices-per-Series summary; exit 1 on a missing Series. Tested on synthetic trees only; not yet run on the real tree (download in progress).
+- Manifest builder and verifier (`rsna.preprocess.manifest`, `scripts/build_manifest.py`): one `os.scandir` walk of `windows.raw` → `cache/manifest.parquet` (split, Study, Series, SOP, relpath, size); report vs `train_series.csv` + `test_series.csv` (`rsna.data.tables.load_series_table`) with missing/extra Series, Studies with no Series, Slices-per-Series summary; exit 1 on a missing Series.
+- **Milestone 1 done (2026-09-17).** Download 1 h 55 min + extraction 5 h 13 min; `download_finalize.py` put the Raw Data at `windows.raw` and the CSVs in `cache/tables`. The one walk took 17.5 min: 819 635 Slices (Kaggle's 819 640 counts the five CSVs), zero missing or extra Series. `cache/manifest.parquet` (64 MB) is now the only source of Slice paths.
+- **Milestone 3 done.** `scripts/audit_data.py` (`rsna.data.audit`) wrote the audit into `docs/experiments/000-data-audit.md` and the measured numbers replaced the README estimates. Headline: 4 407 train Studies, **only 58 Labelled**; 24 371 Series, median 5 per Study; nine Report languages (`rsna.preprocess.reports.detect_language`); Slices per Series median 30 / p95 45 / max 320; 695 KB per Slice, 569.2 GB. Test split on disk is a 3-Study placeholder.
 
 Not done:
-- No Kaggle API token (`~/.kaggle/kaggle.json` absent).
-- Competition rules not yet accepted on the site (download 403s without it).
-- Training Container not built; nothing downloaded.
+- Training Container not built.
+- Preprocessing Pass not started (milestone 4, now unblocked).
+- Derived Labels: with 58 Labelled Studies they are the main training signal, not an extension; milestone 6 needs to move ahead of or alongside the baseline.
 
 ## Milestones
 
-1. **Unblock the download** (critical path, start first)
-   - Accept rules on Kaggle; create API token.
-   - Run `scripts\download.ps1 -DryRun` (fetches `sample_submission.csv` only) to confirm auth and the `Z:` cache; then the full run without the flag.
-   - Follow the runbook in `docs/experiments/000-data-audit.md`: interruption test, full run (570 GB: ~1.5 h at 1 Gbps, ~13 h at 100 Mbps, plus ~3–5 h extraction), then `scripts/download_finalize.py`, then `scripts/build_manifest.py`.
-   - Verify by the manifest report (expect 819 640 files, zero missing Series) and CSV row counts; do not trust silent success. Record the numbers in `000-data-audit.md` (issue 06).
+1. **Unblock the download**: done 2026-09-17. Runbook and measured outcome in `docs/experiments/000-data-audit.md`.
 2. **Training Container** (parallel with download, start as soon as the download is running): `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` at `/workspace` only, `--gpus all`.
    - Build it as a dev container that also hosts **Claude Code** (Node + `claude` on top of the PyTorch image). Decision: all training and inference work is driven by an agent *inside* the container; the host agent handles only the Windows side (`Z:`, download, Preprocessing Pass). The container holds no secrets and cannot reach `Z:` or the user profile, so its blast radius is the repo directory.
    - Fallback if the in-container agent misbehaves on this Docker Desktop install: run the agent on the host with the container as a plain runtime.
-3. **Data audit**: from `train.csv` / `train_series.csv` confirm Study count, Labelled vs Report-only split, Series per Study, plane/contrast distribution, Report languages. Record in `docs/experiments/000-data-audit.md`.
-4. **Preprocessing Pass**: decode → resize (start 256×256) → uint8 → `cache/`, parallel over 64 threads, paths built from `train_series.csv`. ~2–4 h. Slice paths come from `cache/manifest.parquet` (milestone 1); nothing walks `Z:` again.
+3. **Data audit**: done 2026-09-17, `scripts/audit_data.py` → `docs/experiments/000-data-audit.md`.
+4. **Preprocessing Pass** (unblocked): decode → resize (start 256×256) → uint8 → `cache/`, parallel over 64 threads. Slice paths come from `cache/manifest.parquet`; nothing walks `Z:` again. 819 635 Slices at 695 KB mean; keep every Slice (Axial p95 is 144) and let the sampler subsample. ~2–4 h.
 5. **Baseline**: per-Series 2.5D/3D encoder → Study-level aggregation → 12 sigmoids; CV split by Study; macro AUC. Submission notebook that runs offline in < 9 h.
-6. **Derived Labels** from Reports (multilingual) to extend training beyond Labelled Studies; measure the gain on CV against Labelled Studies only.
+6. **Derived Labels** from Reports (multilingual: en/es/tr/hr/el/de/bg/nl/fr) are the main training signal, since only 58 Studies are Labelled. Validate the rules and the model on the 58 Labelled Studies; treat them as a held-out set, not as training data, until the rules are trusted.
 7. **Iterate**: architecture, resolution, Series selection by plane/contrast, ensembling. Keep the efficiency track in mind.
 8. **Final week**: freeze, select 2 submissions, package weights as a Kaggle dataset.
 
@@ -47,6 +45,7 @@ Not done:
 
 ## Open questions
 
-- Actual Study count and Labelled vs Report-only split (decides how much the Derived Label path matters).
+- Answered 2026-09-17: 4 407 Studies, 58 Labelled. The Derived Label path is the model's training signal, not an extension.
+- How to derive labels across nine languages: per-language keyword rules, a translation step in the Prep Env, or a multilingual model; and how to measure them on 58 Labelled Studies without overfitting the rules to them.
 - What does a 9 h offline notebook budget allow for ~1300 Studies × several Series? Sets the inference cost ceiling per Study.
 - Which Series (plane × contrast) carry which Findings? Drives Series selection and per-Finding heads.

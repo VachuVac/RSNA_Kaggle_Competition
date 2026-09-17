@@ -33,11 +33,11 @@ Separate prizes ranked by a score combining private-LB metric and evaluation wal
 
 ## Data
 
-- `train.csv`: `StudyInstanceUID`, `Report` (multilingual free text), 12 binary label columns. Only a small subset of Studies carry annotated labels; the rest are Report-only.
+- `train.csv`: `StudyInstanceUID`, `Report` (multilingual free text), 12 binary label columns. **4 407 Studies; only 58 are Labelled**, the other 4 349 are Report-only (empty label cells).
 - `train_series.csv` / `test_series.csv`: `StudyInstanceUID`, `SeriesInstanceUID`, `Fluid_Sensitive`, `Fat_Suppression`, `Anatomical_Plane` (Sagittal/Coronal/Axial).
-- `train_series/<Study>/<Series>/<SOP>.dcm`: one file per Slice. 20–45 Slices per Series typical (median 30), long tail to a few hundred.
-- 819 640 files, 569.76 GB. Mixed transfer syntaxes: Explicit VR LE, Implicit VR LE, JPEG Lossless, JPEG 2000. 86 allow-listed DICOM tags.
-- Estimates to confirm from `train.csv`: ~27 000 Series, ~6–7 000 Studies, ~695 KB/Slice (≈512² 16-bit).
+- `train_series/<Study>/<Series>/<SOP>.dcm`: one file per Slice. 24 371 train Series, median 5 per Study (3–14). Slices per Series: median 30, p5–p95 18–45, max 320 (Axial tail to 254). `Fat_Suppression` equals `Fluid_Sensitive` on every row.
+- 819 640 files (819 635 Slices + 5 CSVs), 569.2 GB of train Slices; mean 695 KB, median 526 KB, p95 1.8 MB per Slice. Mixed transfer syntaxes: Explicit VR LE, Implicit VR LE, JPEG Lossless, JPEG 2000. 86 allow-listed DICOM tags.
+- `test_series/` in the download is a 3-Study, 15-Series placeholder. Report languages (heuristic): en 39 %, es 16 %, tr 12 %, hr 9 %, el 7 %, de 6 %, bg 5 %, nl 3 %, fr 2 %. Measured 2026-09-17 in `docs/experiments/000-data-audit.md`.
 
 ## Winners' obligations
 

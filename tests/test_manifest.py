@@ -133,10 +133,10 @@ def test_study_with_every_series_absent_is_listed(raw):
 
 
 def test_file_count_mismatch_is_reported_but_not_blocking(raw):
-    report = verify_manifest(build_manifest(raw), series_table(AGREEING_TABLE), expected_files=819_640)
+    report = verify_manifest(build_manifest(raw), series_table(AGREEING_TABLE), expected_files=819_635)
 
     assert report.total_files == 5
-    assert report.expected_files == 819_640
+    assert report.expected_files == 819_635
     assert not report.files_match
     assert report.ok
 

@@ -12,12 +12,11 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from rsna.data.tables import FINDINGS
+from rsna.data.tables import FINDINGS, PLANES
+from rsna.preprocess.manifest import SERIES_KEY
 from rsna.preprocess.reports import detect_language
 
 QUANTILE_KEYS = ("min", "p5", "median", "mean", "p95", "max")
-SERIES_KEY = ["split", "StudyInstanceUID", "SeriesInstanceUID"]
-PLANES = ("Sagittal", "Coronal", "Axial")
 
 
 @dataclass(frozen=True)

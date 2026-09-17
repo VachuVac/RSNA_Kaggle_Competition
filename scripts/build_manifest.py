@@ -28,7 +28,12 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--rebuild", action="store_true", help="walk the tree again even if one exists")
-    parser.add_argument("--expected-files", type=int, default=mf.EXPECTED_FILES, help="Kaggle's file count")
+    parser.add_argument(
+        "--expected-files",
+        type=int,
+        default=mf.EXPECTED_FILES,
+        help="Slices Kaggle lists (files minus the five CSVs)",
+    )
     parser.add_argument("--profile", default=None, help="paths profile (default: $RSNA_ENV or windows)")
     parser.add_argument("--paths", type=Path, default=DEFAULT_PATHS_YAML, help="paths YAML (tests only)")
     args = parser.parse_args(argv)

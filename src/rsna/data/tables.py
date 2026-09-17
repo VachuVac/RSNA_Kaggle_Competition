@@ -18,6 +18,7 @@ FINDINGS = (
     "ACL", "MCL", "Medial Meniscus", "Lateral Meniscus", "Medial OA", "Lateral OA",
     "PF OA", "Effusion", "Synovitis", "Baker's", "Contusion", "Fracture",
 )  # fmt: skip
+PLANES = ("Sagittal", "Coronal", "Axial")  # the Series Descriptor's Anatomical_Plane values
 
 
 def load_study_table(tables: Path) -> pd.DataFrame:
@@ -33,7 +34,7 @@ def load_study_table(tables: Path) -> pd.DataFrame:
     path = tables / STUDY_FILE
     if not path.is_file():
         raise FileNotFoundError(f"{STUDY_FILE} not found in tables directory {tables}")
-    return pd.read_csv(path, dtype={ID_COLUMNS[0]: str}, encoding="utf8")
+    return pd.read_csv(path, dtype={"StudyInstanceUID": str}, encoding="utf8")
 
 
 def load_series_table(tables: Path) -> pd.DataFrame:

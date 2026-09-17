@@ -1,6 +1,6 @@
 # 000 — Data audit
 
-**Date**: 2026-09-16  **Config**: none  **Commit**: see git log for this file
+**Date**: 2026-09-16 → 2026-09-17  **Config**: none  **Commit**: see git log for this file
 
 Not an experiment: the record of getting the Raw Data onto the share and what it contains.
 The audit section is the output of `scripts/audit_data.py` (issue 06).
@@ -49,14 +49,14 @@ D:\Vachuskuv_pruser\envs\rsna-prep\python.exe scripts\build_manifest.py     # on
 | Download elapsed (first `start` → `exit=0` in the log, minus the interruption gap) | **~1 h 55 min** net: 17:14:30 start → 19:12:53 archive complete (1 h 58 min wall), minus the 3 min 40 s Ctrl+C gap (17:18:00 → 17:21:42 resume). Steady 38.7 MB/s. |
 | Extraction elapsed | **5 h 12 min 38 s** (19:12:53 `Extracting files...` → 00:25:31 `exit=0`), single-threaded `zipfile` over SMB. |
 | `download_finalize.py`: `train.csv` rows from the tables path | 4 407 rows, 14 columns (`StudyInstanceUID`, `Report`, 12 Findings); `logs/finalize.log` |
-| `build_manifest.py`: enumeration elapsed, files on disk vs 819 640, missing/extra Series, Slices per Series (min/median/p95/max) | **1 053 s (17.5 min)** for the one walk, 2026-09-17 07:57–08:14 UTC, `logs/build_manifest.log`. **819 635** Slices on disk vs Kaggle's 819 640 files: the difference is exactly the five root CSVs, which Kaggle counts and the manifest excludes by design. Missing Series 0, extra Series 0, Studies without Series 0; verdict OK. Slices per Series min 11 / median 30 / p95 45 / max 320. Manifest: `cache/manifest.parquet`, 64 MB, 819 635 rows. |
+| `build_manifest.py`: enumeration elapsed, files on disk vs 819 640, missing/extra Series, Slices per Series (min/median/p95/max) | **1 053 s (17.5 min)** for the one walk, 2026-09-17 07:57–08:14 UTC, `logs/build_manifest.log`. **819 635** Slices on disk vs Kaggle's 819 640 files: one listing of the raw root shows exactly five CSVs and the two split directories, and Slices + CSVs sum to 569.76 GB, Kaggle's figure; `EXPECTED_FILES` is now 819 635 so the verifier reports a match. Missing Series 0, extra Series 0, Studies without Series 0; verdict OK. Slices per Series min 11 / median 30 / p95 45 / max 320. Manifest: `cache/manifest.parquet`, 64 MB, 819 635 rows. |
 | ADR written (only if the tool changed) | not needed |
 
 ## Audit
 
-Produced by `scripts/audit_data.py` (`rsna.data.audit.audit_tables`) on 2026-09-17 from
-`cache/tables/*.csv` and `cache/manifest.parquet`; rerun it to regenerate the tables below.
-Nothing here touched the share. Languages come from `rsna.preprocess.reports.detect_language`,
+Tables pasted from `scripts/audit_data.py --out logs/audit.md` (`rsna.data.audit.audit_tables`),
+run 2026-09-17 on `cache/tables/*.csv` and `cache/manifest.parquet`; rerun the script to
+reproduce them. Nothing here touched the share. Languages come from `rsna.preprocess.reports.detect_language`,
 a script-and-stopword heuristic (Greek and Cyrillic by script, Latin by function words), so the
 language rows are approximate; the one `other` is a Croatian Report short on marker words.
 
@@ -169,5 +169,5 @@ train split total: 569,154,778,424 bytes (569.2 GB)
   Slices and let the sampler subsample.
 - Bytes per Slice: mean 695 KB, median 526 KB, p95 1.8 MB; the ≈512² 16-bit estimate holds for the
   median, with larger matrices in the tail. The extracted train split is 569.2 GB.
-- The test split on disk is a 3-Study, 15-Series placeholder (5 Series each); the real ~1 300
-  Studies appear only at scoring.
+- The test split on disk is a 3-Study, 15-Series, 557-Slice placeholder (5 Series each); the
+  real ~1 300 Studies appear only at scoring.

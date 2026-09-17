@@ -26,8 +26,9 @@ MANIFEST_COLUMNS = (
     "split", "StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID", "relpath", "size_bytes"
 )  # fmt: skip
 SERIES_KEY = ["split", "StudyInstanceUID", "SeriesInstanceUID"]
-# From docs/competition/README.md: the Kaggle listing of the extracted tree.
-EXPECTED_FILES = 819_640
+# Kaggle lists 819 640 files; five of them are the root CSVs, which are not Slices
+# (verified 2026-09-17, docs/experiments/000-data-audit.md).
+EXPECTED_FILES = 819_635
 
 SeriesId = tuple[str, str, str]  # (split, StudyInstanceUID, SeriesInstanceUID)
 

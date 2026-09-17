@@ -3,7 +3,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from rsna.data.tables import load_series_table
+from rsna.data.tables import FINDINGS, load_series_table, load_study_table
 
 
 def write_series_csv(tables: Path, name: str, rows: list[tuple[str, str]]) -> None:
@@ -56,3 +56,26 @@ def test_missing_series_csv_raises(tmp_path):
     write_series_csv(tmp_path, "train_series.csv", [("1", "a")])
     with pytest.raises(FileNotFoundError, match="test_series.csv"):
         load_series_table(tmp_path)
+
+
+def write_study_csv(tables: Path, rows: list[tuple[str, str, float | None]]) -> None:
+    frame = pd.DataFrame({"StudyInstanceUID": [r[0] for r in rows], "Report": [r[1] for r in rows]})
+    for finding in FINDINGS:
+        frame[finding] = [r[2] for r in rows]
+    frame.to_csv(tables / "train.csv", index=False)
+
+
+def test_study_table_reads_identifiers_as_strings_and_keeps_missing_labels(tmp_path):
+    write_study_csv(tmp_path, [("1.20", "normal knee", 1.0), ("3.40", "rodilla normal", None)])
+
+    table = load_study_table(tmp_path)
+
+    assert list(table.columns) == ["StudyInstanceUID", "Report", *FINDINGS]
+    assert table["StudyInstanceUID"].tolist() == ["1.20", "3.40"]
+    assert table.loc[0, "ACL"] == 1.0
+    assert pd.isna(table.loc[1, "Fracture"])
+
+
+def test_missing_train_csv_raises(tmp_path):
+    with pytest.raises(FileNotFoundError, match="train.csv"):
+        load_study_table(tmp_path)

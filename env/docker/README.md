@@ -1,17 +1,17 @@
 # Training Container
 
-Base image: `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime`, pinned by digest, to match the Kaggle Runtime's torch 2.10.0+cu128 (ADR-0006; CUDA <= 12.8 is mandatory, see `docs/environment.md`). Library versions shared with the Kaggle Runtime are pinned to `kaggle-runtime.txt`. Claude Code will come from the native installer at a pinned version; no Node.
+Base image: `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime`, pinned by digest, to match the Kaggle Runtime's torch 2.10.0+cu128 (ADR-0006; CUDA <= 12.8 is mandatory, see `docs/environment.md`). Library versions shared with the Kaggle Runtime are pinned to `kaggle-runtime.txt`. Claude Code comes from the native installer at a pinned version; no Node.
 
-Mounts `D:\Vachuskuv_pruser\RSNA` at `/workspace` and nothing else. Never a share-drive path (see `docs/adr/0003`). Named volumes `rsna-*` will hold only rebuildable tool state (Claude login, shell history). The image and the repo hold no secrets; the running container holds the Claude credential (ADR-0007).
+Mounts `D:\Vachuskuv_pruser\RSNA` at `/workspace` and nothing else. Never a share-drive path (see `docs/adr/0003`). Named volumes `rsna-claude-config` and `rsna-shell-history` hold only rebuildable tool state (the Claude login and config, shell history). The image and the repo hold no secrets; the running container holds the Claude credential (ADR-0007).
 
 `tests/test_container_definition.py` guards these decisions in the default suite.
 
-Not built yet (later milestone 2 steps in `docs/PLAN.md`): Claude Code and the `rsna-*` volumes, JupyterLab, the DICOM decoders.
+Not built yet (later milestone 2 steps in `docs/PLAN.md`): JupyterLab, the DICOM decoders.
 
 ## Files
 
-- `Dockerfile`: base image, git and procps, torchvision from the cu128 index, the pip requirements, the NVML hook. User `ubuntu` (UID 1000, from the base image). `RSNA_ENV=container`; `HF_HOME` and `TORCH_HOME` under `cache/pretrained/`, so downloaded weights persist on `D:`. The `rsna` package is imported from `/workspace/src` via `PYTHONPATH`; nothing from the repo is copied in (`.dockerignore` at the repo root admits only the files the build copies).
-- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`.
+- `Dockerfile`: base image, system tools (git, curl, jq, ripgrep, procps, less), torchvision from the cu128 index, the pip requirements, the NVML hook, ruff, system git config (`safe.directory /workspace`, `core.fileMode false`, the Container Agent's identity), Claude Code, the pre-commit hook environments. User `ubuntu` (UID 1000, from the base image). `RSNA_ENV=container`; `HF_HOME` and `TORCH_HOME` under `cache/pretrained/`, so downloaded weights persist on `D:`. The `rsna` package is imported from `/workspace/src` via `PYTHONPATH`; nothing from the repo is copied in (`.dockerignore` at the repo root admits only the files the build copies).
+- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`. The repo bind mount plus the two `rsna-*` named volumes.
 - `requirements.txt`: loose list. Edit this to add a package, then rebuild and refreeze the lock. torch and torchvision are never listed here.
 - `requirements.lock.txt`: `pip freeze` inside the built image (torch, torchvision and torchaudio excluded), used as a pip constraints file on the next build. The build also uses `kaggle-runtime.txt` as constraints and re-requests the base image's own packages, so every package the Kaggle Runtime also has ends up at Kaggle's version.
 - `wsl_nvml_first.py` + `.pth`: installed into the image's site-packages; initialises NVML at every Python start, because the first `cuInit` segfaults with all four GPUs visible otherwise (`docs/environment.md`). Do not remove it without rerunning the check with four GPUs.
@@ -28,6 +28,24 @@ The first run builds the image `rsna-train:dev`. Then check the container:
     python scripts/check_container.py
 
 It prints CUDA (availability, devices, torch and CUDA versions) and write access to `/workspace` as Markdown, and exits 1 if either fails.
+
+## Start the Container Agent
+
+From a shell in the container (above):
+
+    claude --dangerously-skip-permissions
+
+Bypass mode, allowed because the service runs as `ubuntu` (ADR-0007). Add `--continue` to resume the last session. The first time only: run `/login`, open the printed URL in a browser on the host, and if the callback page fails, paste the code at the `Paste code here if prompted` prompt. The login, settings, history and auto memory live in the `rsna-claude-config` volume, so they survive `docker compose down` and `run --rm`; deleting that volume means logging in again. Host-installed plugins (such as `mattpocock-skills`) are not in the container; install them once inside it and they persist in the same volume. The Container Agent's memory and history are separate from the Host Agent's; the two share only what is committed.
+
+Claude Code is pinned at the Dockerfile's `CLAUDE_CODE_VERSION` with `DISABLE_AUTOUPDATER=1`. To upgrade it, change the version and rebuild. The binary lives in the image, not the volume. The installer script itself is fetched at build time and is not pinned; the build checks that it installed the pinned version. The volume copies the image's `/home/ubuntu/.claude` only when it is first created. Later image changes to that directory stay hidden until the volume is deleted.
+
+### git inside the container
+
+- Commits are authored as `Vachuska (Container Agent)`, so the log shows which side made each one.
+- The Container Agent commits and never pushes: the container has no git credential, and `GIT_TERMINAL_PROMPT=0` makes `git push` fail at once. The Host Agent pushes from Windows.
+- Never run git on the host and in the container at the same time; they share one `.git`.
+- The commit hook runs `pre-commit`. Its hook environments (nbstripout, ruff) are built into the image from `.pre-commit-config.yaml`, so after changing that file, rebuild the image. `ruff` on `PATH` (for the post-edit hook in `.claude/settings.json`) is a standalone binary at the pre-commit revision.
+- Shell history is kept in the `rsna-shell-history` volume.
 
 ## Rebuild and refreeze the lock
 

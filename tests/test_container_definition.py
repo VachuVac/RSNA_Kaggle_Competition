@@ -5,7 +5,8 @@ from pathlib import Path
 
 import yaml
 
-DOCKER_DIR = Path(__file__).resolve().parents[1] / "env" / "docker"
+ROOT = Path(__file__).resolve().parents[1]
+DOCKER_DIR = ROOT / "env" / "docker"
 PIP_FILES = ("requirements.txt", "requirements.lock.txt")
 CUDA_CEILING = (12, 8)
 
@@ -20,9 +21,16 @@ def pins(filename):
     return {normalize(name): version for name, version in (ln.split("==") for ln in lines if "==" in ln)}
 
 
+def compose_file():
+    return yaml.safe_load((DOCKER_DIR / "compose.yaml").read_text(encoding="utf8"))
+
+
 def train_service():
-    compose = yaml.safe_load((DOCKER_DIR / "compose.yaml").read_text(encoding="utf8"))
-    return compose["services"]["train"]
+    return compose_file()["services"]["train"]
+
+
+def dockerfile():
+    return (DOCKER_DIR / "Dockerfile").read_text(encoding="utf8")
 
 
 def test_shared_packages_have_the_kaggle_runtime_version():
@@ -63,8 +71,7 @@ def test_torch_is_absent_from_pip_files():
 
 
 def test_base_image_is_pinned_by_digest_within_the_cuda_ceiling():
-    dockerfile = (DOCKER_DIR / "Dockerfile").read_text(encoding="utf8")
-    base = re.search(r"^FROM\s+(\S+)", dockerfile, re.MULTILINE).group(1)
+    base = re.search(r"^FROM\s+(\S+)", dockerfile(), re.MULTILINE).group(1)
     assert re.search(r"@sha256:[0-9a-f]{64}$", base), f"base image not pinned by digest: {base}"
     major, minor = re.search(r"cuda(\d+)\.(\d+)", base).groups()
     assert (int(major), int(minor)) <= CUDA_CEILING
@@ -75,6 +82,45 @@ def test_repo_is_the_only_bind_mount():
     binds = [v for v in volumes if v["type"] == "bind"]
     assert [b["target"] for b in binds] == ["/workspace"]
     assert binds[0]["source"] == "../.."
+
+
+def named_volumes():
+    return [v for v in train_service()["volumes"] if v["type"] == "volume"]
+
+
+def test_named_volumes_are_rsna_prefixed():
+    sources = [v["source"] for v in named_volumes()]
+    assert sources, "the Claude config and shell history volumes are missing"
+    assert all(s.startswith("rsna-") for s in sources), f"named volume without the rsna- prefix: {sources}"
+
+
+def test_named_volumes_keep_their_names():
+    declared = {spec["name"] for spec in compose_file()["volumes"].values()}
+    assert {v["source"] for v in named_volumes()} <= declared, "compose would prefix an undeclared name"
+
+
+def test_named_volume_mount_points_belong_to_ubuntu():
+    chown = re.search(r"chown ubuntu:ubuntu ([^\n\\]+)", dockerfile()).group(1).split()
+    for v in named_volumes():
+        assert v["target"] in chown, f"{v['target']} would mount root-owned"
+
+
+def test_claude_config_dir_is_on_a_named_volume():
+    config_dir = re.search(r"CLAUDE_CONFIG_DIR=(\S+)", dockerfile()).group(1)
+    volumes = {v["target"]: v["type"] for v in train_service()["volumes"]}
+    assert volumes.get(config_dir) == "volume", f"{config_dir} would be lost with the container"
+
+
+def test_claude_code_is_pinned_without_auto_update():
+    assert re.search(r"^ARG CLAUDE_CODE_VERSION=\d+\.\d+\.\d+$", dockerfile(), re.MULTILINE)
+    assert re.search(r"DISABLE_AUTOUPDATER=1\b", dockerfile())
+
+
+def test_ruff_matches_the_pre_commit_revision():
+    pre_commit = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf8"))
+    rev = next(r["rev"] for r in pre_commit["repos"] if r["repo"].endswith("/ruff-pre-commit"))
+    image = re.search(r"ghcr\.io/astral-sh/ruff:([^@\s]+)", dockerfile()).group(1)
+    assert image == rev.removeprefix("v")
 
 
 def test_no_share_path_anywhere():

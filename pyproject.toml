@@ -21,7 +21,9 @@ src = ["src", "tests", "scripts"]
 extend-select = ["E501", "W505", "D", "ANN", "ERA", "TD", "T20", "N", "PL", "NPY", "PD", "TID252"]
 # D105/D107: magic methods and __init__ need no docstring. PLR0913: ML signatures have many knobs.
 # PLR2004: magic numbers are config values. TD003: no issue-tracker links.
-ignore = ["D105", "D107", "ANN401", "PLR0913", "PLR2004", "TD003"]
+# EXE001/EXE002: the executable bit means nothing here (core.fileMode false); the Training
+# Container's NTFS bind mount shows every file as executable, so these fire only inside it.
+ignore = ["D105", "D107", "ANN401", "PLR0913", "PLR2004", "TD003", "EXE001", "EXE002"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

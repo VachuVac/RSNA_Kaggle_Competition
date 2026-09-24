@@ -5,7 +5,7 @@
 FROM pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime@sha256:b85566342b86d13a67712e9315d40cdc2dad7f8d86df1aff3831f80835edbcca
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git procps \
+    && apt-get install -y --no-install-recommends git curl jq ripgrep ca-certificates procps less \
     && rm -rf /var/lib/apt/lists/*
 
 # The base image's torch lives in the system Python, which Ubuntu 24.04 guards (PEP 668); this
@@ -34,11 +34,46 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # The site-packages path is the base image's Python 3.12, fixed by the digest pin.
 COPY env/docker/wsl_nvml_first.py env/docker/wsl_nvml_first.pth /usr/local/lib/python3.12/dist-packages/
 
+# ruff for the post-edit hook in .claude/settings.json, at the pre-commit revision. A standalone
+# binary, not a pip package: the Kaggle Runtime ships an older ruff, and the pip set holds Kaggle's.
+COPY --from=ghcr.io/astral-sh/ruff:0.16.7@sha256:c811563e4df1a84b563e6324f357564fcd3dd4bdeb0924409ee909147c978d91 /ruff /usr/local/bin/ruff
+
+# git on the Windows bind mount: /workspace is owned by root, not ubuntu, and NTFS shows every file
+# as executable. The Container Agent commits under its own name and has no credential, so a push
+# fails at once instead of prompting (ADR-0007).
+RUN git config --system --add safe.directory /workspace \
+    && git config --system core.fileMode false \
+    && git config --system user.name "Vachuska (Container Agent)" \
+    && git config --system user.email vachuvac@cvut.cz
+
+# Mount points of the rsna-* named volumes (compose.yaml). A new volume takes the owner of the image
+# directory it mounts over, so ubuntu must own them here.
+RUN mkdir -p /home/ubuntu/.claude /commandhistory \
+    && chown ubuntu:ubuntu /home/ubuntu/.claude /commandhistory
+
 # The rsna package is imported from the bind mount, not installed, so the image holds no repo code.
 ENV RSNA_ENV=container \
     PYTHONPATH=/workspace/src \
     HF_HOME=/workspace/cache/pretrained/huggingface \
-    TORCH_HOME=/workspace/cache/pretrained/torch
+    TORCH_HOME=/workspace/cache/pretrained/torch \
+    GIT_TERMINAL_PROMPT=0 \
+    HISTFILE=/commandhistory/.bash_history \
+    PROMPT_COMMAND="history -a"
 
 USER ubuntu
+
+# The Container Agent (ADR-0007): native installer, no Node. Pinned with the updater off, since an
+# update would land in the container's writable layer and vanish with it.
+ARG CLAUDE_CODE_VERSION=2.1.281
+RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION}
+ENV PATH=/home/ubuntu/.local/bin:$PATH \
+    DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CONFIG_DIR=/home/ubuntu/.claude
+RUN claude --version | grep -F "${CLAUDE_CODE_VERSION}"
+
+# The git hook in .git/hooks runs pre-commit, and its Windows python path does not exist here. The hook
+# environments are built now so a commit needs no network; a rebuild picks up a new config.
+COPY --chown=ubuntu:ubuntu .pre-commit-config.yaml /tmp/hooks/
+RUN cd /tmp/hooks && git init -q && pre-commit install-hooks && rm -rf /tmp/hooks
+
 WORKDIR /workspace

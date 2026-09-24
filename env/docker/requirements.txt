@@ -16,3 +16,5 @@ timm==1.0.26
 albumentations==2.0.8
 pytest==8.4.2
 polars==1.35.2
+# Runs the repo's git hooks (nbstripout, ruff) on a commit inside the container; Prep Env's version.
+pre-commit==4.6.2

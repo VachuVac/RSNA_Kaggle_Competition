@@ -6,3 +6,4 @@
 !env/docker/kaggle-runtime.txt
 !env/docker/wsl_nvml_first.py
 !env/docker/wsl_nvml_first.pth
+!.pre-commit-config.yaml

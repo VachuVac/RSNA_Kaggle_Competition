@@ -22,4 +22,18 @@ services:
       - type: bind
         source: ../..
         target: /workspace
+      # Named volumes hold only rebuildable tool state, never data (hard rule 3, ADR-0007).
+      - type: volume
+        source: rsna-claude-config   # Claude login, history, memory, settings (CLAUDE_CONFIG_DIR)
+        target: /home/ubuntu/.claude
+      - type: volume
+        source: rsna-shell-history   # HISTFILE
+        target: /commandhistory
     command: bash
+
+# Explicit names, so compose does not prefix them with the project name.
+volumes:
+  rsna-claude-config:
+    name: rsna-claude-config
+  rsna-shell-history:
+    name: rsna-shell-history

@@ -3,15 +3,22 @@
 Each check is a frozen dataclass produced by a `measure_*` function and rendered by
 `render_report`, so the rendering is testable with hand-written values while measuring needs the
 container (CUDA, the `/workspace` bind mount and its read speed against the container's own
-filesystem). `scripts/check_container.py` runs the measurements inside the container and prints
-the report, which milestone 2's experiment note records.
-torch is imported inside `measure_cuda` only, so the renderer imports anywhere.
+filesystem, an NCCL all-reduce across the GPUs). `scripts/check_container.py` runs the
+measurements inside the container and prints the report, which milestone 2's experiment note
+records.
+torch is imported only inside `measure_cuda` and the NCCL rank processes, so the renderer imports
+anywhere.
 """
 
 import getpass
+import json
 import os
+import re
 import shutil
+import socket
 import stat
+import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -20,6 +27,13 @@ from pathlib import Path
 _SEQUENTIAL_CHUNK = 8 * 2**20  # bytes per read or write call on the sequential file
 # Drops only this kernel's page cache: on the bind mount the Windows host may still cache the files.
 _CAN_EVICT = hasattr(os, "posix_fadvise")
+# Tried in order while runs fail. Under WSL2 NCCL's cuMem allocator fails at init with CUDA error
+# 999 whether or not P2P is disabled (docs/environment.md), so P2P alone is not enough.
+NCCL_WORKAROUNDS = ("NCCL_P2P_DISABLE=1", "NCCL_CUMEM_ENABLE=0")
+_NCCL_TRANSPORT = re.compile(r" via (\S+)")  # "Channel 00/0 : 0[0] -> 1[1] via P2P/CUMEM/read"
+_NCCL_WARN = re.compile(r"(\S+) NCCL WARN (.*)")  # "... include/alloc.h:237 NCCL WARN Cuda failure 999"
+_EXCEPTION_LINE = re.compile(r"[\w.]*(Error|Exception)\b")  # "torch.distributed.DistBackendError: ..."
+_NCCL_WARMUP = 5
 
 
 @dataclass(frozen=True)
@@ -125,6 +139,67 @@ class ReadSpeedCheck:
         ]
 
 
+@dataclass(frozen=True)
+class NcclRun:
+    """One all-reduce attempt across all ranks, each rank a process on its own GPU."""
+
+    workaround: str | None  # "NAME=value" set for this run, one of NCCL_WORKAROUNDS; None: plain run
+    completed: bool  # every rank exited cleanly with the correct sum
+    transports: tuple[str, ...]  # distinct NCCL connections from NCCL_DEBUG=INFO, e.g. "SHM/direct/direct"
+    bus_gb_per_s: float | None  # all-reduce bus bandwidth, GB = 10**9 bytes; None when not completed
+    pinned_memory: bool | None  # every rank allocated and copied a pinned buffer; None: a rank never tried
+    pinned_error: str | None  # "ExceptionType: message" of the first rank whose pinned buffer failed
+    error: str | None  # why the run did not complete
+
+
+@dataclass(frozen=True)
+class NcclCheck:
+    """NCCL all-reduce across the GPUs: a plain run, then one per workaround until a run completes.
+
+    Decides whether four-GPU training works under WSL2 as built, or which NCCL variable it needs.
+    """
+
+    world_size: int
+    tensor_bytes: int
+    runs: tuple[NcclRun, ...]
+
+    title = "NCCL"
+    columns = ("item", "value")
+
+    @property
+    def completed(self) -> bool:
+        """Some run completed, with or without a workaround."""
+        return any(run.completed for run in self.runs)
+
+    @property
+    def workaround(self) -> str | None:
+        """The "NAME=value" the completed run needed; None if the plain run or no run completed."""
+        return next((run.workaround for run in self.runs if run.completed), None)
+
+    def rows(self) -> list[tuple[str, str]]:
+        """Table rows `(item, value)` for the report; a retry's rows name its variable."""
+        rows = []
+        for run in self.runs:
+            suffix = f", {run.workaround}" if run.workaround else ""
+            outcome = "completed" if run.completed else f"{_yes_no(False)}: {run.error}"
+            bandwidth = "not measured" if run.bus_gb_per_s is None else f"{run.bus_gb_per_s:.1f} GB/s"
+            if run.pinned_memory is None:
+                pinned = "not reached"
+            else:
+                pinned = _yes_no(True) if run.pinned_memory else f"{_yes_no(False)}: {run.pinned_error}"
+            rows += [
+                (f"all-reduce, {self.world_size} ranks × {_size(self.tensor_bytes)}{suffix}", outcome),
+                (f"transport{suffix}", ", ".join(run.transports) or "none seen"),
+                (f"bus bandwidth{suffix}", bandwidth),
+                (f"pinned memory on every rank{suffix}", pinned),
+            ]
+        if not self.completed:
+            needed = "unknown: every run failed"
+        else:
+            needed = f"**{self.workaround}**" if self.workaround else "none"
+        return [*rows, ("workaround needed", needed)]
+
+
 def measure_cuda() -> CudaCheck:
     """Query torch for CUDA availability, its build versions and the visible device names."""
     import torch
@@ -206,12 +281,39 @@ def measure_read_speed(
     )
 
 
-def render_report(checks: list[CudaCheck | WriteCheck | ReadSpeedCheck]) -> str:
-    """One `## <title>` section per check, each a Markdown table, in the given order."""
+def measure_nccl(
+    world_size: int = 4,
+    tensor_bytes: int = 100 * 2**20,
+    iterations: int = 20,
+    timeout_s: float = 300.0,
+) -> NcclCheck:
+    """All-reduce float32 `tensor_bytes` over `world_size` GPUs with NCCL, one process per GPU.
+
+    Each rank first allocates a pinned host buffer of `tensor_bytes` and copies it to its GPU, then
+    checks one all-reduce for the right sum and times `iterations` more. The ranks are child
+    processes on 127.0.0.1 with `NCCL_DEBUG=INFO`, killed after `timeout_s`, so a hang is reported,
+    not waited on. The first run has every NCCL_WORKAROUNDS variable unset; while runs fail, the
+    next is retried with one workaround set, in order, and none is ever set outside these runs.
+    Needs `world_size` visible GPUs and the `rsna` package importable by a child interpreter.
+    Failures are reported in the result, not raised. ~15 s per run, up to `timeout_s` on a hang.
+    """
+    runs = []
+    for workaround in (None, *NCCL_WORKAROUNDS):
+        runs.append(_run_nccl(world_size, tensor_bytes, iterations, timeout_s, workaround))
+        if runs[-1].completed:
+            break
+    return NcclCheck(world_size=world_size, tensor_bytes=tensor_bytes, runs=tuple(runs))
+
+
+def render_report(checks: list[CudaCheck | WriteCheck | ReadSpeedCheck | NcclCheck]) -> str:
+    """One `## <title>` section per check, each a Markdown table, in the given order.
+
+    A "|" inside a cell (error messages carry them) is escaped so it cannot split the cell.
+    """
     sections = []
     for check in checks:
         header = f"| {' | '.join(check.columns)} |\n|{'---|' * len(check.columns)}"
-        table = "\n".join(f"| {' | '.join(row)} |" for row in check.rows())
+        table = "\n".join(f"| {' | '.join(map(_escape_cell, row))} |" for row in check.rows())
         sections.append(f"## {check.title}\n\n{header}\n{table}\n")
     return "\n".join(sections)
 
@@ -263,6 +365,163 @@ def _read_sequential(path: Path, size: int) -> float:
         while f.readinto(buffer):
             pass
     return size / 1e6 / (time.perf_counter() - start)
+
+
+def _run_nccl(
+    world_size: int, tensor_bytes: int, iterations: int, timeout_s: float, workaround: str | None
+) -> NcclRun:
+    """Spawn one `_nccl_rank` process per GPU with `workaround` set; summarise logs and reports."""
+    names = {item.split("=")[0] for item in NCCL_WORKAROUNDS}
+    env = {k: v for k, v in os.environ.items() if k not in names}
+    env |= {
+        "MASTER_ADDR": "127.0.0.1",
+        "MASTER_PORT": str(_free_port()),
+        "WORLD_SIZE": str(world_size),
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "INIT,P2P,SHM,NET",
+    }
+    if workaround:
+        name, value = workaround.split("=")
+        env[name] = value
+    code = f"from rsna.container_check import _nccl_rank; _nccl_rank({tensor_bytes}, {iterations})"
+    with tempfile.TemporaryDirectory(prefix="nccl-check-") as scratch:
+        # Files, not pipes: four ranks writing NCCL INFO into unread pipes would block.
+        logs = [Path(scratch, f"rank{rank}.log") for rank in range(world_size)]
+        reports = [Path(scratch, f"rank{rank}.json") for rank in range(world_size)]
+        processes = []
+        for rank in range(world_size):
+            with logs[rank].open("wb") as log:
+                processes.append(
+                    subprocess.Popen(
+                        [sys.executable, "-c", code, str(reports[rank])],
+                        env=env | {"RANK": str(rank), "LOCAL_RANK": str(rank)},
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                    )
+                )
+        killed = _wait_all(processes, time.monotonic() + timeout_s)
+        texts = [log.read_text(errors="replace") for log in logs]
+        results = [_read_report(path) for path in reports]
+
+    # A rank that died on its own is usually why the others hung, so its cause comes first.
+    cause = _first_rank_failure(processes, texts, killed)
+    error = f"timed out after {timeout_s:.0f} s" if any(killed) else None
+    error = "; ".join(filter(None, [error, cause])) or None
+    seconds = [r["seconds"] for r in results if "seconds" in r]
+    if error is None and len(seconds) < world_size:
+        error = "a rank exited without reporting its timing"
+    pinned_errors = [r["pinned_error"] for r in results if r.get("pinned_error")]
+    pinned_tried = all("pinned_error" in r for r in results)
+    # Bus bandwidth as nccl-tests defines it for all-reduce; the slowest rank sets the time.
+    bus = None if error else tensor_bytes / max(seconds) * 2 * (world_size - 1) / world_size / 1e9
+    return NcclRun(
+        workaround=workaround,
+        completed=error is None,
+        transports=tuple(sorted({m for text in texts for m in _NCCL_TRANSPORT.findall(text)})),
+        bus_gb_per_s=bus,
+        pinned_memory=False if pinned_errors else (True if pinned_tried else None),
+        pinned_error=pinned_errors[0] if pinned_errors else None,
+        error=error,
+    )
+
+
+def _nccl_rank(tensor_bytes: int, iterations: int) -> None:
+    """Body of one NCCL rank process; `RANK` and `WORLD_SIZE` come from the environment.
+
+    Entry point of the child interpreter: `_run_nccl` imports it by name in a `-c` string, so a
+    rename must change both.
+
+    Writes a JSON report to `sys.argv[1]` after the pinned-memory probe and again with the seconds
+    per all-reduce, so a later hang still leaves the pinned-memory result.
+    """
+    import torch
+    import torch.distributed as dist
+
+    report_path = Path(sys.argv[1])
+    rank, world_size = int(os.environ["RANK"]), int(os.environ["WORLD_SIZE"])
+    device = torch.device("cuda", rank)
+    torch.cuda.set_device(device)
+    report: dict[str, object] = {"pinned_error": None}
+    try:
+        host = torch.empty(tensor_bytes, dtype=torch.uint8, pin_memory=True)
+        host.to(device, non_blocking=True)
+        torch.cuda.synchronize(device)
+    except RuntimeError as exc:
+        report["pinned_error"] = f"{type(exc).__name__}: {exc}".splitlines()[0]
+    report_path.write_text(json.dumps(report))
+
+    dist.init_process_group("nccl", device_id=device)
+    tensor = torch.full((tensor_bytes // 4,), float(rank + 1), device=device)  # float32
+    dist.all_reduce(tensor)
+    expected = world_size * (world_size + 1) / 2
+    if not bool((tensor == expected).all()):
+        raise RuntimeError(f"all-reduce sum is wrong: expected {expected}, got {tensor[0].item()}")
+    for _ in range(_NCCL_WARMUP):
+        dist.all_reduce(tensor)
+    torch.cuda.synchronize(device)
+    dist.barrier()
+    start = time.perf_counter()
+    for _ in range(iterations):
+        dist.all_reduce(tensor)
+    torch.cuda.synchronize(device)
+    report["seconds"] = (time.perf_counter() - start) / iterations
+    dist.destroy_process_group()
+    report_path.write_text(json.dumps(report))
+
+
+def _read_report(path: Path) -> dict:
+    """A rank's JSON report; empty when it never wrote one or was killed mid-write."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _wait_all(processes: list[subprocess.Popen], deadline: float) -> list[bool]:
+    """Per process, whether it was still running at `deadline` (monotonic) and so was killed."""
+    try:
+        for process in processes:
+            process.wait(timeout=max(deadline - time.monotonic(), 0))
+    except subprocess.TimeoutExpired:
+        killed = [process.poll() is None for process in processes]
+        for process in processes:
+            process.kill()
+            process.wait()
+        return killed
+    return [False] * len(processes)
+
+
+def _first_rank_failure(
+    processes: list[subprocess.Popen], texts: list[str], killed: list[bool]
+) -> str | None:
+    """Why the lowest-numbered rank that exited on its own failed; None when none failed."""
+    for rank, (process, text, was_killed) in enumerate(zip(processes, texts, killed, strict=True)):
+        if was_killed:
+            continue
+        if process.returncode < 0:
+            return f"rank {rank} killed by signal {-process.returncode}"
+        if process.returncode > 0:
+            # NCCL's first WARN names the root cause; torch's exception only says "unhandled cuda
+            # error" and is followed by a teardown warning.
+            if warn := _NCCL_WARN.search(text):
+                cause = f"NCCL WARN {warn[2].strip()} ({warn[1]})"
+            else:
+                lines = [line.strip() for line in text.splitlines() if line.strip()]
+                cause = next(
+                    (line for line in reversed(lines) if _EXCEPTION_LINE.match(line)), "no exception"
+                )
+            return f"rank {rank} exited {process.returncode}: {cause[:200]}"
+    return None
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _escape_cell(text: str) -> str:
+    return text.replace("|", r"\|")
 
 
 def _owner_mode(path: Path) -> tuple[str, str]:

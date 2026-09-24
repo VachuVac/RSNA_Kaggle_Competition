@@ -1,11 +1,16 @@
+from dataclasses import replace
+
 import pytest
 
 from rsna.container_check import (
     CudaCheck,
+    NcclCheck,
+    NcclRun,
     ReadSpeed,
     ReadSpeedCheck,
     WriteCheck,
     measure_cuda,
+    measure_nccl,
     measure_read_speed,
     measure_write_access,
     render_report,
@@ -195,3 +200,114 @@ def test_read_speed_at_full_size_leaves_no_scratch_files(tmp_path):
     measure_read_speed({"tmp": tmp_path})
 
     assert list(tmp_path.iterdir()) == []
+
+
+HUNDRED_MIB = 100 * 2**20
+CUMEM_OFF = "NCCL_CUMEM_ENABLE=0"
+
+
+def _nccl_run(**overrides):
+    fields = {
+        "workaround": None,
+        "completed": True,
+        "transports": ("P2P/CUMEM/read",),
+        "bus_gb_per_s": 11.84,
+        "pinned_memory": True,
+        "pinned_error": None,
+        "error": None,
+    }
+    return NcclRun(**(fields | overrides))
+
+
+def _failed_nccl_run(**overrides):
+    return _nccl_run(completed=False, transports=(), bus_gb_per_s=None, **overrides)
+
+
+def test_report_renders_a_completed_nccl_all_reduce():
+    check = NcclCheck(world_size=4, tensor_bytes=HUNDRED_MIB, runs=(_nccl_run(),))
+
+    assert render_report([check]) == (
+        "## NCCL\n"
+        "\n"
+        "| item | value |\n"
+        "|---|---|\n"
+        "| all-reduce, 4 ranks × 100 MiB | completed |\n"
+        "| transport | P2P/CUMEM/read |\n"
+        "| bus bandwidth | 11.8 GB/s |\n"
+        "| pinned memory on every rank | yes |\n"
+        "| workaround needed | none |\n"
+    )
+
+
+def test_report_names_the_workaround_the_completed_retry_needed():
+    failed = _failed_nccl_run(error="timed out after 300 s")
+    retried = _nccl_run(workaround=CUMEM_OFF, transports=("SHM/direct/direct",), bus_gb_per_s=3.67)
+    check = NcclCheck(world_size=4, tensor_bytes=HUNDRED_MIB, runs=(failed, retried))
+
+    assert render_report([check]) == (
+        "## NCCL\n"
+        "\n"
+        "| item | value |\n"
+        "|---|---|\n"
+        "| all-reduce, 4 ranks × 100 MiB | **no**: timed out after 300 s |\n"
+        "| transport | none seen |\n"
+        "| bus bandwidth | not measured |\n"
+        "| pinned memory on every rank | yes |\n"
+        "| all-reduce, 4 ranks × 100 MiB, NCCL_CUMEM_ENABLE=0 | completed |\n"
+        "| transport, NCCL_CUMEM_ENABLE=0 | SHM/direct/direct |\n"
+        "| bus bandwidth, NCCL_CUMEM_ENABLE=0 | 3.7 GB/s |\n"
+        "| pinned memory on every rank, NCCL_CUMEM_ENABLE=0 | yes |\n"
+        "| workaround needed | **NCCL_CUMEM_ENABLE=0** |\n"
+    )
+
+
+def test_report_shows_why_nccl_failed_with_every_workaround():
+    failed = _failed_nccl_run(
+        pinned_memory=False,
+        pinned_error="RuntimeError: out of memory",
+        error="rank 2 killed by signal 11",
+    )
+    check = NcclCheck(
+        world_size=4,
+        tensor_bytes=HUNDRED_MIB,
+        runs=(
+            failed,
+            replace(failed, workaround="NCCL_P2P_DISABLE=1"),
+            replace(failed, workaround=CUMEM_OFF),
+        ),
+    )
+
+    assert render_report([check]).endswith(
+        "| all-reduce, 4 ranks × 100 MiB, NCCL_CUMEM_ENABLE=0 | **no**: rank 2 killed by signal 11 |\n"
+        "| transport, NCCL_CUMEM_ENABLE=0 | none seen |\n"
+        "| bus bandwidth, NCCL_CUMEM_ENABLE=0 | not measured |\n"
+        "| pinned memory on every rank, NCCL_CUMEM_ENABLE=0 | **no**: RuntimeError: out of memory |\n"
+        "| workaround needed | unknown: every run failed |\n"
+    )
+
+
+def test_report_says_when_a_rank_died_before_trying_pinned_memory():
+    check = NcclCheck(
+        world_size=4, tensor_bytes=HUNDRED_MIB, runs=(_failed_nccl_run(pinned_memory=None, error="x"),)
+    )
+
+    assert "| pinned memory on every rank | not reached |\n" in render_report([check])
+
+
+def test_report_escapes_a_pipe_inside_an_error_so_the_table_keeps_its_columns():
+    check = NcclCheck(
+        world_size=4, tensor_bytes=HUNDRED_MIB, runs=(_failed_nccl_run(error="rank 0 exited 1: a | b"),)
+    )
+
+    assert "| all-reduce, 4 ranks × 100 MiB | **no**: rank 0 exited 1: a \\| b |\n" in render_report([check])
+
+
+@pytest.mark.slow
+def test_nccl_all_reduce_completes_across_four_gpus():
+    check = measure_nccl(world_size=4)
+
+    final = check.runs[-1]
+    assert final.completed, final.error
+    assert final.transports
+    assert final.bus_gb_per_s > 0
+    assert final.pinned_memory

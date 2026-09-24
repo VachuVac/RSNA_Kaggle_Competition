@@ -1,20 +1,28 @@
 from dataclasses import replace
 
+import numpy as np
+import pandas as pd
 import pytest
+from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000Lossless
 
+from rsna.config import load_paths
 from rsna.container_check import (
     CudaCheck,
+    DecodeCheck,
+    DecodedSlice,
     NcclCheck,
     NcclRun,
     ReadSpeed,
     ReadSpeedCheck,
     WriteCheck,
     measure_cuda,
+    measure_decode,
     measure_nccl,
     measure_read_speed,
     measure_write_access,
     render_report,
 )
+from rsna.preprocess.raw_sample import read_index, sample_dir
 
 A5000 = "NVIDIA RTX A5000"
 
@@ -311,3 +319,90 @@ def test_nccl_all_reduce_completes_across_four_gpus():
     assert final.transports
     assert final.bus_gb_per_s > 0
     assert final.pinned_memory
+
+
+EXPLICIT, IMPLICIT = "1.2.840.10008.1.2.1", "1.2.840.10008.1.2"
+JPEG_LOSSLESS, JPEG_2000 = "1.2.840.10008.1.2.4.70", "1.2.840.10008.1.2.4.90"
+
+
+def test_report_renders_one_decoded_slice_per_transfer_syntax_and_names_the_missing_ones():
+    check = DecodeCheck(
+        slices=(
+            DecodedSlice(EXPLICIT, "train_series/1/2/3.dcm", (512, 512), "uint16", "0123456789abcdef", None),
+            DecodedSlice(JPEG_2000, "test_series/4/5/6.dcm", None, None, None, "RuntimeError: no plugin"),
+        ),
+        missing=(IMPLICIT, JPEG_LOSSLESS),
+    )
+
+    assert not check.ok
+    assert render_report([check]) == (
+        "## DICOM decode\n"
+        "\n"
+        "| transfer syntax | Slice | shape | dtype | checksum |\n"
+        "|---|---|---|---|---|\n"
+        "| Explicit VR LE | train_series/1/2/3.dcm | 512 × 512 | uint16 | 0123456789abcdef |\n"
+        "| JPEG 2000 | test_series/4/5/6.dcm | **no**: RuntimeError: no plugin |  |  |\n"
+        "| Implicit VR LE | none in the sample |  |  |  |\n"
+        "| JPEG Lossless | none in the sample |  |  |  |\n"
+    )
+
+
+def test_decode_check_passes_when_every_transfer_syntax_decodes():
+    check = DecodeCheck(
+        slices=tuple(
+            DecodedSlice(uid, f"{uid}.dcm", (2, 2), "uint16", "0" * 16, None)
+            for uid in (EXPLICIT, IMPLICIT, JPEG_LOSSLESS, JPEG_2000)
+        ),
+        missing=(),
+    )
+    assert check.ok
+
+
+def sample_index(rows):
+    return pd.DataFrame(rows, columns=["relpath", "transfer_syntax"])
+
+
+def test_decode_takes_the_first_slice_of_each_transfer_syntax(tmp_path, make_dicom):
+    pixels = np.full((64, 64), 7, dtype=np.uint16)
+    for name, syntax in [
+        ("a", ExplicitVRLittleEndian),
+        ("b", ExplicitVRLittleEndian),
+        ("c", JPEG2000Lossless),
+    ]:
+        make_dicom(tmp_path / f"{name}.dcm", pixels, syntax)
+    index = sample_index([("b.dcm", EXPLICIT), ("c.dcm", JPEG_2000), ("a.dcm", EXPLICIT)])
+
+    check = measure_decode(tmp_path, index)
+
+    assert [(s.transfer_syntax, s.relpath) for s in check.slices] == [
+        (EXPLICIT, "a.dcm"),
+        (JPEG_2000, "c.dcm"),
+    ]
+    assert check.missing == (IMPLICIT, JPEG_LOSSLESS)
+
+
+def test_decode_reports_shape_dtype_and_checksum_of_the_stored_values(tmp_path, make_dicom):
+    make_dicom(tmp_path / "a.dcm", np.zeros((64, 32), dtype=np.uint16), ImplicitVRLittleEndian)
+
+    (decoded,) = measure_decode(tmp_path, sample_index([("a.dcm", IMPLICIT)])).slices
+
+    assert (decoded.shape, decoded.dtype, decoded.error) == ((64, 32), "uint16", None)
+    # sha256 of 64 * 32 * 2 zero bytes
+    assert decoded.checksum == "ad7facb2586fc6e9"
+
+
+def test_decode_reports_an_unreadable_slice_instead_of_raising(tmp_path):
+    (tmp_path / "a.dcm").write_bytes(b"not a DICOM file")
+
+    (decoded,) = measure_decode(tmp_path, sample_index([("a.dcm", EXPLICIT)])).slices
+
+    assert (decoded.checksum, decoded.error is None) == (None, False)
+
+
+@pytest.mark.slow
+def test_raw_data_sample_decodes_in_every_transfer_syntax():
+    sample = sample_dir(load_paths().cache)
+
+    check = measure_decode(sample, read_index(sample))
+
+    assert check.ok, render_report([check])

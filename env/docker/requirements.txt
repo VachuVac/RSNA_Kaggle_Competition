@@ -7,6 +7,12 @@ numpy==2.0.2
 pandas==2.3.3
 pyarrow==24.0.0
 pydicom==3.0.2
+# DICOM decoders for JPEG Lossless and JPEG 2000 (rsna.data.raw.decode_slice). Not in the Kaggle
+# Runtime: each needs its wheel uploaded as a Kaggle dataset for the Submission notebook. Same
+# versions as the Prep Env, so the Cache and the Submission see the same pixels.
+pylibjpeg==2.1.0
+pylibjpeg-libjpeg==2.4.0
+pylibjpeg-openjpeg==2.6.0
 opencv-python-headless==4.13.0.92
 scikit-learn==1.6.1
 scipy==1.16.3

@@ -2,15 +2,26 @@
 
 The Raw Data tree on Z: is `<raw>/<split>_series/<Study>/<Series>/<SOP>.dcm`. This module is
 the only place that layout is spelled out. Listing a Series' Slices goes through the manifest
-(CLAUDE.md hard rule 2: the share is never enumerated). DICOM decoding will live here too.
+(CLAUDE.md hard rule 2: the share is never enumerated). DICOM decoding lives here too, so the
+Prep Env, the Training Container and the Submission notebook decode every Slice the same way.
 """
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+from pydicom.filereader import read_file_meta_info
+from pydicom.pixels import pixel_array
 
 SPLIT_DIRS = {"train": "train_series", "test": "test_series"}
 SLICE_SUFFIX = ".dcm"
+# The four the competition names (docs/competition/dataset-description.md), UID -> short name.
+TRANSFER_SYNTAXES = {
+    "1.2.840.10008.1.2.1": "Explicit VR LE",
+    "1.2.840.10008.1.2": "Implicit VR LE",
+    "1.2.840.10008.1.2.4.70": "JPEG Lossless",
+    "1.2.840.10008.1.2.4.90": "JPEG 2000",
+}
 
 
 def series_dir(raw: Path | None, split: str, study: str, series: str) -> Path:
@@ -45,3 +56,19 @@ def slice_paths(raw: Path | None, manifest: pd.DataFrame, split: str, study: str
         & (manifest["SeriesInstanceUID"] == series)
     ].sort_values("SOPInstanceUID")
     return [slice_path(raw, split, study, series, sop) for sop in rows["SOPInstanceUID"]]
+
+
+def read_transfer_syntax(path: Path) -> str:
+    """Transfer Syntax UID of one Slice, read from its file meta only (no pixel data)."""
+    return str(read_file_meta_info(path).TransferSyntaxUID)
+
+
+def decode_slice(path: Path) -> np.ndarray:
+    """Stored pixel values of one single-frame Slice: shape (Rows, Columns), dtype as stored.
+
+    No rescale, windowing or normalisation. Compressed pixel data is always decoded by pylibjpeg
+    (never Pillow or GDCM, even where installed), so every environment yields the same array.
+    Raises pydicom's errors for an unreadable file, and RuntimeError for a transfer syntax that
+    pylibjpeg's installed plugins cannot decode (RLE, for one).
+    """
+    return pixel_array(path, decoding_plugin="pylibjpeg")

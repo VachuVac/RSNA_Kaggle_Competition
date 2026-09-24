@@ -11,9 +11,11 @@ dependencies:
       - kagglehub
       - kaggle
       - pydicom
-      - pylibjpeg
-      - pylibjpeg-libjpeg
-      - pylibjpeg-openjpeg
+      # Pinned to env/docker/requirements.txt: the Prep Env, the Training Container and the
+      # Submission notebook must decode every Slice to the same array.
+      - pylibjpeg==2.1.0
+      - pylibjpeg-libjpeg==2.4.0
+      - pylibjpeg-openjpeg==2.6.0
       - numpy
       - pandas
       - pyarrow

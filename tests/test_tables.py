@@ -3,7 +3,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from rsna.data.tables import FINDINGS, load_series_table, load_study_table
+from rsna.data.tables import FINDINGS, labelled_studies, load_series_table, load_study_table
 
 
 def write_series_csv(tables: Path, name: str, rows: list[tuple[str, str]]) -> None:
@@ -79,3 +79,16 @@ def test_study_table_reads_identifiers_as_strings_and_keeps_missing_labels(tmp_p
 def test_missing_train_csv_raises(tmp_path):
     with pytest.raises(FileNotFoundError, match="train.csv"):
         load_study_table(tmp_path)
+
+
+def test_labelled_studies_have_every_finding_annotated():
+    nan = float("nan")
+    table = pd.DataFrame(
+        {
+            "StudyInstanceUID": ["labelled", "report-only", "partial"],
+            **{f: [0.0, nan, nan] for f in FINDINGS[:-1]},
+            FINDINGS[-1]: [1.0, nan, 0.0],
+        }
+    )
+
+    assert labelled_studies(table) == {"labelled"}

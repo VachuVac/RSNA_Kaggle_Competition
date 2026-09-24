@@ -12,6 +12,9 @@ CUDA_CEILING = (12, 8)
 # Never run in the Submission notebook, so free of the Kaggle Runtime's versions: current JupyterLab
 # needs a newer jupyter-lsp than Kaggle's JupyterLab 3.6.8 does.
 LOCAL_ONLY = {"jupyterlab", "jupyter-lsp"}
+DICOM_DECODERS = ("pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg")
+PREP_ENV_LOCK = ROOT / "env" / "windows-prep" / "requirements.lock.txt"
+PREP_ENV_YML = ROOT / "env" / "windows-prep" / "environment.yml"
 
 
 def normalize(name):
@@ -20,6 +23,10 @@ def normalize(name):
 
 def pins(filename):
     text = (DOCKER_DIR / filename).read_text(encoding="utf8")
+    return parse_pins(text)
+
+
+def parse_pins(text):
     lines = [ln.split("#")[0].strip() for ln in text.splitlines()]
     return {normalize(name): version for name, version in (ln.split("==") for ln in lines if "==" in ln)}
 
@@ -81,6 +88,28 @@ def test_loose_requirements_list_the_agreed_packages():
 def test_image_exempts_only_torch_and_local_only_packages_from_kaggle_versions():
     exempt = re.search(r"grep -vE '\^\(([^)]+)\)==' > kaggle\.txt", dockerfile()).group(1).split("|")
     assert set(exempt) == {"torch", "torchvision", "torchaudio"} | LOCAL_ONLY
+
+
+def test_dicom_decoders_are_pinned_in_the_container_definition():
+    for filename in PIP_FILES:
+        missing = [name for name in DICOM_DECODERS if name not in pins(filename)]
+        assert not missing, f"{filename} lacks {missing}"
+
+
+def test_dicom_decoders_have_the_prep_env_version():
+    prep = parse_pins(PREP_ENV_LOCK.read_text(encoding="utf8"))
+    prep_yml = parse_pins(PREP_ENV_YML.read_text(encoding="utf8").replace("- ", ""))
+    assert {n: prep_yml.get(n) for n in DICOM_DECODERS} == {n: prep.get(n) for n in DICOM_DECODERS}, (
+        "environment.yml pins differ from its lock; refreeze with create.ps1 -Lock"
+    )
+    for filename in PIP_FILES:
+        ours = pins(filename)
+        differ = {
+            name: (ours.get(name), prep.get(name))
+            for name in DICOM_DECODERS
+            if ours.get(name) != prep.get(name)
+        }
+        assert not differ, f"{filename} and the Prep Env decode differently (ours, prep): {differ}"
 
 
 def test_torch_is_absent_from_pip_files():

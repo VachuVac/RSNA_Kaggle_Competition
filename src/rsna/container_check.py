@@ -3,14 +3,16 @@
 Each check is a frozen dataclass produced by a `measure_*` function and rendered by
 `render_report`, so the rendering is testable with hand-written values while measuring needs the
 container (CUDA, the `/workspace` bind mount and its read speed against the container's own
-filesystem, an NCCL all-reduce across the GPUs). `scripts/check_container.py` runs the
-measurements inside the container and prints the report, which milestone 2's experiment note
-records.
+filesystem, an NCCL all-reduce across the GPUs, DICOM decoding of the Raw Data sample).
+`scripts/check_container.py` runs the measurements inside the container and prints the report,
+which milestone 2's experiment note records; its decode section alone also runs in the Prep Env,
+so the two environments' checksums can be compared.
 torch is imported only inside `measure_cuda` and the NCCL rank processes, so the renderer imports
 anywhere.
 """
 
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -24,6 +26,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
+from pydicom.errors import InvalidDicomError
+
+from rsna.data.raw import TRANSFER_SYNTAXES, decode_slice
+
 _SEQUENTIAL_CHUNK = 8 * 2**20  # bytes per read or write call on the sequential file
 # Drops only this kernel's page cache: on the bind mount the Windows host may still cache the files.
 _CAN_EVICT = hasattr(os, "posix_fadvise")
@@ -34,6 +41,11 @@ _NCCL_TRANSPORT = re.compile(r" via (\S+)")  # "Channel 00/0 : 0[0] -> 1[1] via 
 _NCCL_WARN = re.compile(r"(\S+) NCCL WARN (.*)")  # "... include/alloc.h:237 NCCL WARN Cuda failure 999"
 _EXCEPTION_LINE = re.compile(r"[\w.]*(Error|Exception)\b")  # "torch.distributed.DistBackendError: ..."
 _NCCL_WARMUP = 5
+# pydicom signals a bad file or a missing plugin with any of these, depending on where it fails.
+_DECODE_ERRORS = (
+    InvalidDicomError, AttributeError, KeyError, NotImplementedError,
+    OSError, RuntimeError, TypeError, ValueError,
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -200,6 +212,49 @@ class NcclCheck:
         return [*rows, ("workaround needed", needed)]
 
 
+@dataclass(frozen=True)
+class DecodedSlice:
+    """One Slice decoded with `rsna.data.raw.decode_slice`; the array fields are None on failure."""
+
+    transfer_syntax: str  # UID
+    relpath: str  # relative to the sample root, Raw Data layout
+    shape: tuple[int, ...] | None
+    dtype: str | None
+    checksum: str | None  # first 16 hex digits of the sha256 of the array's C-order bytes
+    error: str | None  # "ExceptionType: message" when decoding failed
+
+
+@dataclass(frozen=True)
+class DecodeCheck:
+    """One decoded Slice per transfer syntax in the Raw Data sample, and the expected ones it lacks.
+
+    Proves the decoder stack; equal checksums in two environments prove they see the same pixels.
+    """
+
+    slices: tuple[DecodedSlice, ...]
+    missing: tuple[str, ...]  # UIDs of TRANSFER_SYNTAXES with no Slice in the sample
+
+    title = "DICOM decode"
+    columns = ("transfer syntax", "Slice", "shape", "dtype", "checksum")
+
+    @property
+    def ok(self) -> bool:
+        """Every expected transfer syntax is present and every Slice decoded."""
+        return not self.missing and all(s.error is None for s in self.slices)
+
+    def rows(self) -> list[tuple[str, ...]]:
+        """Table rows, one per decoded Slice, then one per missing transfer syntax."""
+        rows = []
+        for s in self.slices:
+            name = TRANSFER_SYNTAXES.get(s.transfer_syntax, s.transfer_syntax)
+            if s.error is not None:
+                rows.append((name, s.relpath, f"{_yes_no(False)}: {s.error}", "", ""))
+            else:
+                shape = " × ".join(map(str, s.shape or ()))
+                rows.append((name, s.relpath, shape, s.dtype or "", s.checksum or ""))
+        return rows + [(TRANSFER_SYNTAXES[uid], "none in the sample", "", "", "") for uid in self.missing]
+
+
 def measure_cuda() -> CudaCheck:
     """Query torch for CUDA availability, its build versions and the visible device names."""
     import torch
@@ -305,7 +360,24 @@ def measure_nccl(
     return NcclCheck(world_size=world_size, tensor_bytes=tensor_bytes, runs=tuple(runs))
 
 
-def render_report(checks: list[CudaCheck | WriteCheck | ReadSpeedCheck | NcclCheck]) -> str:
+def measure_decode(root: Path, index: pd.DataFrame) -> DecodeCheck:
+    """Decode the first Slice (by `relpath`) of every transfer syntax listed in `index`.
+
+    `index` has the columns `relpath` (POSIX, relative to `root`) and `transfer_syntax` (UID), as
+    in the Raw Data sample's index. The expected TRANSFER_SYNTAXES come first in their order, then
+    any other syntax found. A Slice that fails to decode is reported in the result, not raised.
+    Reads one file per transfer syntax.
+    """
+    firsts = index.sort_values("relpath").drop_duplicates("transfer_syntax")
+    by_syntax = dict(zip(firsts["transfer_syntax"], firsts["relpath"], strict=True))
+    order = [uid for uid in TRANSFER_SYNTAXES if uid in by_syntax]
+    order += sorted(set(by_syntax) - set(TRANSFER_SYNTAXES))
+    slices = tuple(_decode_one(root, uid, by_syntax[uid]) for uid in order)
+    missing = tuple(uid for uid in TRANSFER_SYNTAXES if uid not in by_syntax)
+    return DecodeCheck(slices=slices, missing=missing)
+
+
+def render_report(checks: list[CudaCheck | WriteCheck | ReadSpeedCheck | NcclCheck | DecodeCheck]) -> str:
     """One `## <title>` section per check, each a Markdown table, in the given order.
 
     A "|" inside a cell (error messages carry them) is escaped so it cannot split the cell.
@@ -518,6 +590,15 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def _decode_one(root: Path, transfer_syntax: str, relpath: str) -> DecodedSlice:
+    try:
+        pixels = decode_slice(root / relpath)
+    except _DECODE_ERRORS as exc:
+        return DecodedSlice(transfer_syntax, relpath, None, None, None, f"{type(exc).__name__}: {exc}")
+    checksum = hashlib.sha256(pixels.tobytes(order="C")).hexdigest()[:16]
+    return DecodedSlice(transfer_syntax, relpath, pixels.shape, str(pixels.dtype), checksum, None)
 
 
 def _escape_cell(text: str) -> str:

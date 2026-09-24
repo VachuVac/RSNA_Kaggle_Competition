@@ -37,6 +37,15 @@ def load_study_table(tables: Path) -> pd.DataFrame:
     return pd.read_csv(path, dtype={"StudyInstanceUID": str}, encoding="utf8")
 
 
+def labelled_studies(study_table: pd.DataFrame) -> set[str]:
+    """UIDs of the Labelled Studies: those with all twelve Findings annotated.
+
+    `study_table` is what `load_study_table` returns.
+    """
+    labelled = study_table[list(FINDINGS)].notna().all(axis=1)
+    return set(study_table.loc[labelled, "StudyInstanceUID"])
+
+
 def load_series_table(tables: Path) -> pd.DataFrame:
     """One row per Series of both splits, with `split` as the first column.
 

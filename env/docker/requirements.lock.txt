@@ -123,6 +123,9 @@ pydantic==2.12.3
 pydantic_core==2.41.4
 pydicom==3.0.2
 Pygments==2.20.0
+pylibjpeg==2.1.0
+pylibjpeg-libjpeg==2.4.0
+pylibjpeg-openjpeg==2.6.0
 pyproject_hooks==1.2.0
 pytest==8.4.2
 python-dateutil==2.9.0.post0

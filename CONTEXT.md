@@ -47,7 +47,7 @@ The preprocessed, resized uint8 arrays on `D:\...\RSNA\cache` that training read
 _Avoid_: processed data, tensors
 
 **Raw Data sample**:
-A size-capped copy (≤ 1 GB) of a few Studies of Raw Data in `cache/raw-sample/`, keeping the Raw Data layout; the only DICOM the Training Container can read. The one exception to hard rule 1.
+A size-capped copy (≤ 1 GB) of a few Studies of Raw Data in `cache/raw-sample/`, keeping the Raw Data layout; the only DICOM the Training Container can read. The one exception to hard rule 1. Its `reference/` directory holds pydicom's test files for the transfer syntaxes the Raw Data lacks; those are not Raw Data.
 _Avoid_: sample data, test data
 
 **Preprocessing Pass**:

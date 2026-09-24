@@ -1,4 +1,4 @@
-# Frozen by create.ps1 -Lock on 2026-09-16. Loose specs: environment.yml.
+# Frozen by create.ps1 -Lock on 2026-09-24. Loose specs: environment.yml.
 attrs==26.1.0
 bleach==6.4.0
 certifi==2026.7.22
@@ -24,7 +24,7 @@ mdurl==0.1.2
 nbformat==5.11.1
 nodeenv==1.10.0
 numpy==2.5.3
-pandas==3.0.5
+pandas==3.0.6
 pillow==12.3.0
 platformdirs==4.11.9
 pluggy==1.6.0
@@ -35,7 +35,7 @@ pydicom==3.0.2
 Pygments==2.21.0
 pylibjpeg==2.1.0
 pylibjpeg-libjpeg==2.4.0
-pylibjpeg-openjpeg==2.5.0
+pylibjpeg-openjpeg==2.6.0
 pytest==9.1.1
 python-dateutil==2.9.0.post0
 python-discovery==1.6.0
@@ -45,7 +45,7 @@ PyYAML==6.0.3
 referencing==0.37.0
 requests==2.34.2
 rpds-py==2026.6.3
-ruff==0.16.7
+ruff==0.16.8
 setuptools==84.0.0
 six==1.17.0
 text-unidecode==1.3

@@ -1,9 +1,11 @@
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
+from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000Lossless
 
-from rsna.data.raw import series_dir, slice_path, slice_paths
+from rsna.data.raw import decode_slice, read_transfer_syntax, series_dir, slice_path, slice_paths
 
 RAW = Path("Z:/share/raw")
 
@@ -65,3 +67,21 @@ def test_slice_paths_of_unknown_series_is_empty():
         columns=["split", "StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID", "relpath", "size_bytes"]
     )
     assert slice_paths(RAW, manifest, "train", "1", "a") == []
+
+
+PIXELS = (
+    np.arange(64 * 64, dtype=np.uint16).reshape(64, 64) * 7
+) % 4096  # 12 bits stored; OpenJPEG fails on 16 × 16
+
+
+@pytest.mark.parametrize("syntax", [ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000Lossless])
+def test_decoded_slice_holds_the_stored_values(tmp_path, make_dicom, syntax):
+    path = make_dicom(tmp_path / "s.dcm", PIXELS, syntax)
+    decoded = decode_slice(path)
+    assert decoded.dtype == np.uint16
+    np.testing.assert_array_equal(decoded, PIXELS)
+
+
+def test_transfer_syntax_is_read_from_the_file_meta(tmp_path, make_dicom):
+    path = make_dicom(tmp_path / "s.dcm", PIXELS, JPEG2000Lossless)
+    assert read_transfer_syntax(path) == "1.2.840.10008.1.2.4.90"

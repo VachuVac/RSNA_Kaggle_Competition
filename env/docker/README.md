@@ -6,13 +6,11 @@ Mounts `D:\Vachuskuv_pruser\RSNA` at `/workspace` and nothing else. Never a shar
 
 `tests/test_container_definition.py` guards these decisions in the default suite.
 
-Not built yet (later milestone 2 steps in `docs/PLAN.md`): the DICOM decoders.
-
 ## Files
 
 - `Dockerfile`: base image, system tools (git, curl, jq, ripgrep, procps, less), torchvision from the cu128 index, the pip requirements, the NVML hook, ruff, system git config (`safe.directory /workspace`, `core.fileMode false`, the Container Agent's identity), Claude Code, the pre-commit hook environments. User `ubuntu` (UID 1000, from the base image). `RSNA_ENV=container`; `HF_HOME` and `TORCH_HOME` under `cache/pretrained/`, so downloaded weights persist on `D:`. The `rsna` package is imported from `/workspace/src` via `PYTHONPATH`; nothing from the repo is copied in (`.dockerignore` at the repo root admits only the files the build copies).
 - `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`. The repo bind mount plus the two `rsna-*` named volumes. The `jupyter` service copies all of that (a YAML merge of `train`) and adds JupyterLab on `127.0.0.1:8888`, behind the `jupyter` profile.
-- `requirements.txt`: loose list. Edit this to add a package, then rebuild and refreeze the lock. torch and torchvision are never listed here. JupyterLab and its `jupyter-lsp` are the only packages exempt from the Kaggle Runtime's versions, because they never run in the Submission notebook; they resolve to the newest JupyterLab that fits Kaggle's `jupyter_server` 2.12.5 (4.5.11 on 2026-09-24).
+- `requirements.txt`: loose list. Edit this to add a package, then rebuild and refreeze the lock. torch and torchvision are never listed here. The DICOM decoders (`pylibjpeg`, `-libjpeg`, `-openjpeg`) are pinned to the Prep Env's versions and are not in the Kaggle Runtime, so the Submission notebook needs their wheels uploaded as a Kaggle dataset. JupyterLab and its `jupyter-lsp` are the only packages exempt from the Kaggle Runtime's versions, because they never run in the Submission notebook; they resolve to the newest JupyterLab that fits Kaggle's `jupyter_server` 2.12.5 (4.5.11 on 2026-09-24).
 - `requirements.lock.txt`: `pip freeze` inside the built image (torch, torchvision and torchaudio excluded), used as a pip constraints file on the next build. The build also uses `kaggle-runtime.txt` as constraints and re-requests the base image's own packages, so every package the Kaggle Runtime also has ends up at Kaggle's version.
 - `wsl_nvml_first.py` + `.pth`: installed into the image's site-packages; initialises NVML at every Python start, because the first `cuInit` segfaults with all four GPUs visible otherwise (`docs/environment.md`). Do not remove it without rerunning the check with four GPUs.
 - `kaggle-runtime.txt`: `pip freeze` plus environment header from a Kaggle GPU notebook, 2026-09-24, token lines removed. Source of truth for version pins.
@@ -27,7 +25,7 @@ The first run builds the image `rsna-train:dev`. Then check the container:
 
     python scripts/check_container.py
 
-It prints CUDA (availability, devices, torch and CUDA versions) and write access to `/workspace` as Markdown, and exits 1 if either fails.
+It prints CUDA, write access to `/workspace`, read speed, NCCL and DICOM decode as Markdown, and exits 1 if a check fails (`--help` lists the sections; `--sections decode` runs the quick one).
 
 ## Start the Container Agent
 

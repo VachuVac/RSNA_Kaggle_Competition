@@ -2,7 +2,11 @@
 
 from pathlib import Path
 
+import numpy as np
+import pydicom
 import pytest
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.uid import MRImageStorage, generate_uid
 
 from rsna.data.raw import SLICE_SUFFIX, SPLIT_DIRS
 
@@ -48,6 +52,37 @@ def write_raw_tree(raw: Path, layout: dict[str, dict[str, dict[str, dict[str, in
 @pytest.fixture
 def make_raw_tree():
     return write_raw_tree
+
+
+def write_dicom(path: Path, pixels: np.ndarray, transfer_syntax: str) -> Path:
+    """Write a one-frame MONOCHROME2 MR Slice with `pixels` (uint16, 12 bits stored).
+
+    Compressed syntaxes are encoded by pydicom, so only those it can encode (JPEG 2000 via
+    pylibjpeg-openjpeg; not JPEG Lossless) are possible here.
+    """
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.MediaStorageSOPClassUID = MRImageStorage
+    ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID = generate_uid()
+    ds.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
+    ds.SOPClassUID = MRImageStorage
+    ds.Rows, ds.Columns = pixels.shape
+    ds.SamplesPerPixel = 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 12, 11, 0
+    ds.PixelData = pixels.astype(np.uint16).tobytes()
+    if transfer_syntax == pydicom.uid.ImplicitVRLittleEndian:
+        ds.file_meta.TransferSyntaxUID = transfer_syntax
+    elif transfer_syntax != pydicom.uid.ExplicitVRLittleEndian:
+        ds.compress(transfer_syntax, pixels.astype(np.uint16))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ds.save_as(path, enforce_file_format=True)
+    return path
+
+
+@pytest.fixture
+def make_dicom():
+    return write_dicom
 
 
 @pytest.fixture

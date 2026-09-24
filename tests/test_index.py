@@ -11,7 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "rsna"
 INDEX = (ROOT / "CLAUDE.md").read_text(encoding="utf8")
-TORCH_FREE = ("data", "preprocess")
+# container_check.py: its renderer is tested in the Prep Env; only measure_cuda imports torch.
+TORCH_FREE = ("data", "preprocess", "container_check.py")
 
 
 def modules():

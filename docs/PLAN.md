@@ -21,7 +21,7 @@ Done:
 - **Milestone 3 done.** `scripts/audit_data.py` (`rsna.data.audit`) wrote the audit into `docs/experiments/000-data-audit.md` and the measured numbers replaced the README estimates. Headline: 4 407 train Studies, **only 58 Labelled**; 24 371 Series, median 5 per Study; nine Report languages (`rsna.preprocess.reports.detect_language`); Slices per Series median 30 / p95 45 / max 320; 695 KB per Slice, 569.2 GB. Test split on disk is a 3-Study placeholder.
 
 Not done:
-- Training Container not built. Decisions recorded 2026-09-24: ADR-0006 (base image), ADR-0007 (Container Agent), hard rules 1 and 3 amended; research in `docs/research/training-container.md`.
+- Training Container: tracer bullet built 2026-09-24 (`rsna-train:dev`, 14 GB; start command in `env/docker/README.md`). `scripts/check_container.py` in it: torch 2.10.0+cu128 sees four A5000s; `ubuntu` can create and delete files in `/workspace` (directory root-owned 0777, new files 1000:1000 0644), so bypass mode as `ubuntu` stands and the root fallback is not needed. Every installed package that the Kaggle Runtime also has is at Kaggle's version. Four-GPU `cuInit` crashes without NVML first; worked around in the image (`docs/environment.md`). git in the container still reports dubious ownership (`safe.directory` comes with the Container Agent step). Not built yet: Container Agent, volumes, JupyterLab, DICOM decoders, read-speed and NCCL checks. Decisions: ADR-0006, ADR-0007; research in `docs/research/training-container.md`.
 - Preprocessing Pass not started (milestone 4, now unblocked).
 - Derived Labels: with 58 Labelled Studies they are the main training signal, not an extension; milestone 6 needs to move ahead of or alongside the baseline.
 

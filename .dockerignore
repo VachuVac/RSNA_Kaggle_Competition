@@ -1,0 +1,8 @@
+# The Training Container build reads only the files in env/docker/ listed below; the repo arrives by
+# bind mount at run time, never by COPY (env/docker/README.md).
+*
+!env/docker/requirements.txt
+!env/docker/requirements.lock.txt
+!env/docker/kaggle-runtime.txt
+!env/docker/wsl_nvml_first.py
+!env/docker/wsl_nvml_first.pth

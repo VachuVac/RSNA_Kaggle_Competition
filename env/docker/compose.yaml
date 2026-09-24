@@ -1,0 +1,25 @@
+# Training Container services. Start a shell: docker compose -f env/docker/compose.yaml run --rm train
+# Paths are relative to this file, so ../.. is the repo root (D:\Vachuskuv_pruser\RSNA).
+name: rsna
+
+services:
+  train:
+    build:
+      context: ../..
+      dockerfile: env/docker/Dockerfile
+    image: rsna-train:dev
+    gpus: all
+    shm_size: 64gb             # DataLoader workers and NCCL's SHM transport; Docker's default is 64 MB
+    ulimits:
+      memlock: -1              # NCCL guidance for containers
+    init: true
+    stdin_open: true
+    tty: true
+    user: ubuntu               # non-root: required for the Container Agent's bypass mode (ADR-0007)
+    working_dir: /workspace
+    volumes:
+      # The only bind mount (hard rule 3): the repo. Never the share drive; it would mount empty.
+      - type: bind
+        source: ../..
+        target: /workspace
+    command: bash

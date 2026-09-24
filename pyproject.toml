@@ -36,6 +36,8 @@ max-doc-length = 100
 # imports live inside the functions that need them (see .claude/rules/python.md, test_index.py).
 "src/rsna/data/**" = ["PLC0415"]
 "src/rsna/preprocess/**" = ["PLC0415"]
+# The check's renderer is tested in the Prep Env, which has no torch; only measure_cuda imports it.
+"src/rsna/container_check.py" = ["PLC0415"]
 
 [tool.ruff.format]
 docstring-code-format = true

@@ -8,6 +8,8 @@ submissions/
 *.parquet
 *.pt
 *.pth
+# ...except the Training Container's Python startup hook, which is not weights
+!env/docker/wsl_nvml_first.pth
 *.ckpt
 *.safetensors
 *.dcm

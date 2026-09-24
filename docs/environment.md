@@ -59,6 +59,7 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 - v4.91.0, engine 29.8.0, per-user install, WSL2 backend. Officially unsupported on Windows Server, but works.
 - Engine sees 64 CPUs, ~283 GB RAM.
 - **GPU passthrough works**: `docker run --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi` lists all four A5000s. Works because GPUs are WDDM; TCC GPUs are invisible to WSL2.
+- **With all four GPUs visible, the first `cuInit` in a process segfaults unless NVML was initialised first in that process** (measured 2026-09-24 in `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime`). A bare `ctypes` `cuInit(0)` on the driver's `libcuda.so.1` crashes 6/6 times, and 6/6 succeed after `nvmlInit_v2(); nvmlShutdown()`. No torch is involved, so it is the WSL2 GPU-PV driver stack, not CUDA 12.8 (inferred; a cu12.6 image was not retested). With 1–3 GPUs visible it is intermittent (`CUDA_VISIBLE_DEVICES=0,1,2` passed, `1,2,3` crashed with a double free). In torch it shows as a segfault in `torch.cuda.is_available()` or at the first CUDA tensor. The Training Container works around it with `env/docker/wsl_nvml_first.pth`, which initialises NVML at every interpreter start (~50 ms). Any other image run on this machine needs the same, or must call `torch.cuda.device_count()` before any other CUDA call.
 - The WSL VM mounts `C:`, `D:`, `E:`, `F:` only. `Z:` is a per-user mapped drive (DriveType=4) and is **not** visible; a bind mount of a `Z:` path **silently mounts an empty directory**. If a container sees no data, check this first.
 - Virtual disk (`CustomWslDistroDir`) must be on a local drive. Pointing it at `Z:` fails with `Wsl/Service/RegisterDistro/MountDisk/HNS/E_ACCESSDENIED` and a restart loop (hit once, 2026-09-16).
 - The VHDX is sparse and its size limit cannot be capped on the WSL2 backend. It grows and never shrinks; `docker system prune` frees space inside it only. Budget ~40 GB; watch "Disk: X GB used" in the Docker status bar.
@@ -68,7 +69,7 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 
 | Component | Size |
 |---|---|
-| `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` (base, ADR-0006) | 4.43 GB compressed; unpacked size to be measured at build (`devel` tags are ~3.5× larger compressed: avoid) |
+| `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` (base, ADR-0006) | 4.43 GB compressed, 12.5 GB unpacked (`devel` tags are ~3.5× larger compressed: avoid) |
 | Our layer (Jupyter, timm, OpenCV, DICOM decoders, Claude Code; no Node) | 2–3 GB |
 | Writable layer, logs, BuildKit cache, WSL system distro | 3–7 GB |
 | Working total / safe allocation | ~15–20 GB / ~40 GB |
@@ -81,7 +82,7 @@ Driver 573.24 rejects any container needing CUDA ≥ 12.9:
 nvidia-container-cli: requirement error: unsatisfied condition: cuda>=12.9
 ```
 
-Raising the driver needs admin. Most current Docker Hub images are CUDA 13.x and unusable here. **Pin every image to CUDA ≤ 12.8.** Confirmed working: `nvidia/cuda:12.6.3-base-ubuntu22.04` and a cu12.6 `pytorch/pytorch` runtime image. The Training Container's base is `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` (torch 2.10.0+cu128, matching the Kaggle Runtime, ADR-0006); the milestone 2 check script confirms it on this driver. `pytorch/pytorch` images do not set `NVIDIA_REQUIRE_CUDA`, so a too-new one fails at CUDA initialisation, not at `docker run`: check `torch.cuda.is_available()`, not just `nvidia-smi`.
+Raising the driver needs admin. Most current Docker Hub images are CUDA 13.x and unusable here. **Pin every image to CUDA ≤ 12.8.** Confirmed working: `nvidia/cuda:12.6.3-base-ubuntu22.04` and a cu12.6 `pytorch/pytorch` runtime image. The Training Container's base is `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` (torch 2.10.0+cu128, matching the Kaggle Runtime, ADR-0006); `scripts/check_container.py` confirmed it on this driver on 2026-09-24 (four A5000s, with the NVML workaround in the Docker Desktop section). `pytorch/pytorch` images do not set `NVIDIA_REQUIRE_CUDA`, so a too-new one fails at CUDA initialisation, not at `docker run`: check `torch.cuda.is_available()`, not just `nvidia-smi`.
 
 The host CUDA *toolkits* (v12.1, v12.8 under `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\`) are irrelevant: containers ship their own runtime and need only the driver, injected by WSL from `/usr/lib/wsl/lib`. `nvidia-smi`'s header (driver + max supported CUDA) sets the ceiling; `nvcc --version` does not.
 

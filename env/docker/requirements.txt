@@ -18,7 +18,8 @@ pytest==8.4.2
 polars==1.35.2
 # Runs the repo's git hooks (nbstripout, ruff) on a commit inside the container; Prep Env's version.
 pre-commit==4.6.2
-# Headless notebook runs, as the Submission notebook runs on Kaggle.
+# Headless notebook runs (`jupyter nbconvert --execute`, env/docker/README.md), at Kaggle's versions.
+nbconvert==6.4.5
 nbclient==0.5.13
 ipykernel==6.17.1
 # Local only, never in the Submission notebook: current, not Kaggle's 3.6.8. The newest JupyterLab

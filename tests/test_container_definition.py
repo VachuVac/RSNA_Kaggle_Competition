@@ -73,12 +73,14 @@ def test_loose_requirements_list_the_agreed_packages():
         "polars",
         "nbclient",
         "ipykernel",
+        "nbconvert",
     }
     assert agreed <= set(pins("requirements.txt"))
 
 
-def test_local_only_packages_exclude_the_submission_notebook_runner():
-    assert not LOCAL_ONLY & {"nbclient", "ipykernel"}, "the headless runner must match the Kaggle Runtime"
+def test_image_exempts_only_torch_and_local_only_packages_from_kaggle_versions():
+    exempt = re.search(r"grep -vE '\^\(([^)]+)\)==' > kaggle\.txt", dockerfile()).group(1).split("|")
+    assert set(exempt) == {"torch", "torchvision", "torchaudio"} | LOCAL_ONLY
 
 
 def test_torch_is_absent_from_pip_files():
@@ -158,14 +160,16 @@ def test_services_run_as_non_root_user():
         assert service.get("user") not in {None, "root", "0", "0:0"}, name
 
 
-def test_jupyter_uses_the_training_image_and_mounts():
-    assert jupyter_service()["image"] == train_service()["image"]
-    assert jupyter_service()["volumes"] == train_service()["volumes"]
+def test_services_share_the_training_image():
+    assert {service["image"] for service in services().values()} == {"rsna-train:dev"}
 
 
 def test_jupyter_starts_only_behind_a_profile():
     assert jupyter_service().get("profiles"), "a plain compose up would start JupyterLab"
-    assert not train_service().get("profiles"), "the training service must start without a profile"
+
+
+def test_training_service_starts_without_a_profile():
+    assert not train_service().get("profiles")
 
 
 def test_jupyter_port_is_published_on_loopback_only():
@@ -173,9 +177,14 @@ def test_jupyter_port_is_published_on_loopback_only():
     assert ports == ["127.0.0.1:8888:8888"]
 
 
-def test_jupyter_keeps_token_authentication():
-    command = " ".join(jupyter_service()["command"])
-    assert "token" not in command.lower(), "the token is left to JupyterLab, printed to the log"
+def test_jupyter_settings_leave_token_authentication_on():
+    settings = " ".join(jupyter_service()["command"]) + str(jupyter_service().get("environment", ""))
+    for knob in ("token", "password", "disable_check_xsrf"):
+        assert knob not in settings.lower(), f"{knob}: the token is left to JupyterLab, printed to the log"
+
+
+def test_no_service_shares_the_host_network():
+    assert all("network_mode" not in service for service in services().values()), "bypasses 127.0.0.1"
 
 
 def test_only_jupyter_publishes_ports():

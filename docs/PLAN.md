@@ -4,7 +4,7 @@ Living document: current state, what is next, what is unknown. Update when state
 
 **Deadline**: final submission 2026-10-22 23:59 UTC (~5 weeks from 2026-09-16). Rules must be accepted on Kaggle by 2026-10-15.
 
-## State (2026-09-17)
+## State (2026-09-24)
 
 Done:
 - Docker Desktop working with WSL2 backend, VHDX on `D:`, GPU verified in-container (4× A5000).
@@ -21,16 +21,18 @@ Done:
 - **Milestone 3 done.** `scripts/audit_data.py` (`rsna.data.audit`) wrote the audit into `docs/experiments/000-data-audit.md` and the measured numbers replaced the README estimates. Headline: 4 407 train Studies, **only 58 Labelled**; 24 371 Series, median 5 per Study; nine Report languages (`rsna.preprocess.reports.detect_language`); Slices per Series median 30 / p95 45 / max 320; 695 KB per Slice, 569.2 GB. Test split on disk is a 3-Study placeholder.
 
 Not done:
-- Training Container not built.
+- Training Container not built. Decisions recorded 2026-09-24: ADR-0006 (base image), ADR-0007 (Container Agent), hard rules 1 and 3 amended; research in `docs/research/training-container.md`.
 - Preprocessing Pass not started (milestone 4, now unblocked).
 - Derived Labels: with 58 Labelled Studies they are the main training signal, not an extension; milestone 6 needs to move ahead of or alongside the baseline.
 
 ## Milestones
 
 1. **Unblock the download**: done 2026-09-17. Runbook and measured outcome in `docs/experiments/000-data-audit.md`.
-2. **Training Container** (parallel with download, start as soon as the download is running): `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` at `/workspace` only, `--gpus all`.
-   - Build it as a dev container that also hosts **Claude Code** (Node + `claude` on top of the PyTorch image). Decision: all training and inference work is driven by an agent *inside* the container; the host agent handles only the Windows side (`Z:`, download, Preprocessing Pass). The container holds no secrets and cannot reach `Z:` or the user profile, so its blast radius is the repo directory.
-   - Fallback if the in-container agent misbehaves on this Docker Desktop install: run the agent on the host with the container as a plain runtime.
+2. **Training Container**: `env/docker/Dockerfile` + `compose.yaml`, mount `D:\Vachuskuv_pruser\RSNA` at `/workspace` only, all four GPUs.
+   - Base `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` pinned by digest: torch 2.10 cu128, matching the Kaggle Runtime (ADR-0006). Shared libraries pinned to `env/docker/kaggle-runtime.txt`.
+   - Hosts the **Container Agent**: Claude Code from the native installer (no Node), non-root user `ubuntu`, bypass mode, login in the `rsna-claude-config` volume (ADR-0007). All training and inference work is driven from inside the container; the Host Agent handles the Windows side (`Z:`, download, Preprocessing Pass, WSL settings) and is the only one that pushes. The image and the repo hold no secrets; the running container holds the Claude credential. It cannot reach `Z:` or the user profile, so its blast radius is the repo directory.
+   - Fallbacks: root + auto mode if `ubuntu` cannot write to the bind mount; the Host Agent with the container as a plain runtime if the Container Agent misbehaves on this Docker Desktop.
+   - The Submission notebook is created with its Kaggle Runtime pinned to the original version ("Pin to original environment"), so a Kaggle Runtime update cannot change torch under a finished model, and always runs with internet off.
 3. **Data audit**: done 2026-09-17, `scripts/audit_data.py` → `docs/experiments/000-data-audit.md`.
 4. **Preprocessing Pass** (unblocked): decode → resize (start 256×256) → uint8 → `cache/`, parallel over 64 threads. Slice paths come from `cache/manifest.parquet`; nothing walks `Z:` again. 819 635 Slices at 695 KB mean; keep every Slice (Axial p95 is 144) and let the sampler subsample. ~2–4 h.
 5. **Baseline**: per-Series 2.5D/3D encoder → Study-level aggregation → 12 sigmoids; CV split by Study; macro AUC. Submission notebook that runs offline in < 9 h.

@@ -15,9 +15,9 @@ Final submission deadline: **2026-10-22 23:59 UTC**. Metric: macro-averaged ROC 
 
 Each one has cost hours or broken the machine. Details and reasons in `docs/environment.md`.
 
-1. **Raw data lives only on `Z:\Student\2025_Vachuska\RSNA\data`.** It is 570 GB and does not fit on `D:` (211 GB free). Never copy, download, or extract it to `D:` or `C:`.
+1. **Raw data lives only on `Z:\Student\2025_Vachuska\RSNA\data`.** It is 570 GB and does not fit on `D:` (211 GB free). Never copy, download, or extract it to `D:` or `C:`. One named exception: the **Raw Data sample** in `cache/raw-sample/` (the 3-Study test placeholder plus 2–3 train Studies, ~0.4 GB, **hard cap 1 GB**), copied once by the Host Agent from manifest Slice paths so the container can test DICOM decoding and run the Submission notebook end to end. It is not permission to copy anything else.
 2. **Never enumerate the dataset tree** (`glob`, `os.walk`, `rglob`, `find`) on `Z:`. Build every path from `train_series.csv` / `test_series.csv`. 820k files at 305 stat/s is 45 min just to list.
-3. **The container never sees `Z:`.** Bind-mount only `D:\Vachuskuv_pruser\RSNA`. A `Z:` mount fails silently as an empty directory.
+3. **The container never sees `Z:`.** Bind-mount only `D:\Vachuskuv_pruser\RSNA`. A `Z:` mount fails silently as an empty directory. Named volumes (prefixed `rsna-`) for rebuildable tool state such as the Claude login are allowed (ADR-0007); data never lives only in a volume.
 4. **Docker images must be CUDA ≤ 12.8.** Driver 573.24 rejects CUDA ≥ 12.9 and we have no admin to update it.
 5. **`KAGGLEHUB_CACHE` must point at `Z:` before any download**; the default is on `C:` (19 GB free).
 6. **Decode DICOM once** into `cache/` (local uint8 arrays); training reads only the cache.

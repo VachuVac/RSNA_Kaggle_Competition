@@ -39,10 +39,15 @@ wandb/
 mlruns/
 lightning_logs/
 
-# Secrets
+# Secrets: never committed, not even to the private remote
 .env
+.env.*
 kaggle.json
+access_token
+.credentials.json
+.claude.json
 *.key
+*.pem
 
 # OS / editor
 .DS_Store

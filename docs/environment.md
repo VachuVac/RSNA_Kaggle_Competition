@@ -36,6 +36,7 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 | Prep Env (conda prefix) | `D:\Vachuskuv_pruser\envs\rsna-prep` (built by `env/windows-prep/create.ps1`) |
 | conda / pip package caches | `D:\Vachuskuv_pruser\conda\pkgs`, `D:\Vachuskuv_pruser\conda\pip-cache` |
 | **Raw Data (570 GB, single copy)** | `Z:\Student\2025_Vachuska\RSNA\data` |
+| Raw Data sample (≤ 1 GB, the one exception to hard rule 1) | `D:\Vachuskuv_pruser\RSNA\cache\raw-sample` |
 | kagglehub cache | `Z:\Student\2025_Vachuska\RSNA\data\.kagglehub` (set `KAGGLEHUB_CACHE`) |
 | Docker CLI | `C:\Users\vachuvac\AppData\Local\Programs\DockerDesktop\resources\bin\docker.exe` |
 | Docker settings | `C:\Users\vachuvac\AppData\Roaming\Docker\settings-store.json` |
@@ -61,13 +62,14 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 - The WSL VM mounts `C:`, `D:`, `E:`, `F:` only. `Z:` is a per-user mapped drive (DriveType=4) and is **not** visible; a bind mount of a `Z:` path **silently mounts an empty directory**. If a container sees no data, check this first.
 - Virtual disk (`CustomWslDistroDir`) must be on a local drive. Pointing it at `Z:` fails with `Wsl/Service/RegisterDistro/MountDisk/HNS/E_ACCESSDENIED` and a restart loop (hit once, 2026-09-16).
 - The VHDX is sparse and its size limit cannot be capped on the WSL2 backend. It grows and never shrinks; `docker system prune` frees space inside it only. Budget ~40 GB; watch "Disk: X GB used" in the Docker status bar.
+- The image and the repo hold no secrets. The running Training Container holds the Claude credential in the `rsna-claude-config` named volume (ADR-0007).
 
 ### Docker disk budget
 
 | Component | Size |
 |---|---|
-| `pytorch/pytorch:2.14.0-cuda12.6-cudnn9-runtime` | 9–10 GB (the `devel` tag is ~30 GB: avoid) |
-| Our layer (Jupyter, MONAI, timm, OpenCV, …) | 2–3 GB |
+| `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` (base, ADR-0006) | 4.43 GB compressed; unpacked size to be measured at build (`devel` tags are ~3.5× larger compressed: avoid) |
+| Our layer (Jupyter, timm, OpenCV, DICOM decoders, Claude Code; no Node) | 2–3 GB |
 | Writable layer, logs, BuildKit cache, WSL system distro | 3–7 GB |
 | Working total / safe allocation | ~15–20 GB / ~40 GB |
 
@@ -79,7 +81,7 @@ Driver 573.24 rejects any container needing CUDA ≥ 12.9:
 nvidia-container-cli: requirement error: unsatisfied condition: cuda>=12.9
 ```
 
-Raising the driver needs admin. Most current Docker Hub images are CUDA 13.x and unusable here. **Pin every image to CUDA ≤ 12.8.** Confirmed working: `nvidia/cuda:12.6.3-base-ubuntu22.04`, `pytorch/pytorch:2.14.0-cuda12.6-cudnn9-runtime`.
+Raising the driver needs admin. Most current Docker Hub images are CUDA 13.x and unusable here. **Pin every image to CUDA ≤ 12.8.** Confirmed working: `nvidia/cuda:12.6.3-base-ubuntu22.04` and a cu12.6 `pytorch/pytorch` runtime image. The Training Container's base is `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` (torch 2.10.0+cu128, matching the Kaggle Runtime, ADR-0006); the milestone 2 check script confirms it on this driver. `pytorch/pytorch` images do not set `NVIDIA_REQUIRE_CUDA`, so a too-new one fails at CUDA initialisation, not at `docker run`: check `torch.cuda.is_available()`, not just `nvidia-smi`.
 
 The host CUDA *toolkits* (v12.1, v12.8 under `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\`) are irrelevant: containers ship their own runtime and need only the driver, injected by WSL from `/usr/lib/wsl/lib`. `nvidia-smi`'s header (driver + max supported CUDA) sets the ceiling; `nvcc --version` does not.
 

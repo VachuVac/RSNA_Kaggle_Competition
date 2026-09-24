@@ -39,12 +39,16 @@ _Avoid_: pseudo-label, silver label
 The per-Series metadata in `train_series.csv` / `test_series.csv`: `Fluid_Sensitive`, `Fat_Suppression`, `Anatomical_Plane`.
 
 **Raw Data**:
-The 570 GB DICOM download exactly as Kaggle ships it. Single copy on `Z:`.
+The 570 GB DICOM download exactly as Kaggle ships it. Single copy on `Z:`, apart from the Raw Data sample.
 _Avoid_: dataset (ambiguous with Cache)
 
 **Cache**:
 The preprocessed, resized uint8 arrays on `D:\...\RSNA\cache` that training reads. Derived from Raw Data by the preprocessing pass.
 _Avoid_: processed data, tensors
+
+**Raw Data sample**:
+A size-capped copy (≤ 1 GB) of a few Studies of Raw Data in `cache/raw-sample/`, keeping the Raw Data layout; the only DICOM the Training Container can read. The one exception to hard rule 1.
+_Avoid_: sample data, test data
 
 **Preprocessing Pass**:
 The one-time job that decodes Raw Data into the Cache. Runs in the Windows prep env.
@@ -54,6 +58,18 @@ The Windows conda environment used for download and the Preprocessing Pass.
 
 **Training Container**:
 The Docker (Linux) container used for training and inference development.
+
+**Host Agent**:
+The Claude Code session running on Windows. The only agent that can reach `Z:`, the Prep Env and the git remote.
+_Avoid_: main agent, outer agent
+
+**Container Agent**:
+The Claude Code session running inside the Training Container; drives training and inference. It shares only committed files with the Host Agent.
+_Avoid_: inner agent, docker agent
+
+**Kaggle Runtime**:
+The Kaggle notebook image a Submission runs in: offline, fixed library versions. The Training Container matches its torch and CUDA versions.
+_Avoid_: Kaggle environment, Kaggle image (ambiguous with our own image)
 
 **Submission**:
 A `submission.csv` produced by a Kaggle notebook: one row per test Study, one probability per Finding.

@@ -6,13 +6,13 @@ Mounts `D:\Vachuskuv_pruser\RSNA` at `/workspace` and nothing else. Never a shar
 
 `tests/test_container_definition.py` guards these decisions in the default suite.
 
-Not built yet (later milestone 2 steps in `docs/PLAN.md`): JupyterLab, the DICOM decoders.
+Not built yet (later milestone 2 steps in `docs/PLAN.md`): the DICOM decoders.
 
 ## Files
 
 - `Dockerfile`: base image, system tools (git, curl, jq, ripgrep, procps, less), torchvision from the cu128 index, the pip requirements, the NVML hook, ruff, system git config (`safe.directory /workspace`, `core.fileMode false`, the Container Agent's identity), Claude Code, the pre-commit hook environments. User `ubuntu` (UID 1000, from the base image). `RSNA_ENV=container`; `HF_HOME` and `TORCH_HOME` under `cache/pretrained/`, so downloaded weights persist on `D:`. The `rsna` package is imported from `/workspace/src` via `PYTHONPATH`; nothing from the repo is copied in (`.dockerignore` at the repo root admits only the files the build copies).
-- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`. The repo bind mount plus the two `rsna-*` named volumes.
-- `requirements.txt`: loose list. Edit this to add a package, then rebuild and refreeze the lock. torch and torchvision are never listed here.
+- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`. The repo bind mount plus the two `rsna-*` named volumes. The `jupyter` service copies all of that (a YAML merge of `train`) and adds JupyterLab on `127.0.0.1:8888`, behind the `jupyter` profile.
+- `requirements.txt`: loose list. Edit this to add a package, then rebuild and refreeze the lock. torch and torchvision are never listed here. JupyterLab and its `jupyter-lsp` are the only packages exempt from the Kaggle Runtime's versions, because they never run in the Submission notebook; they resolve to the newest JupyterLab that fits Kaggle's `jupyter_server` 2.12.5 (4.5.11 on 2026-09-24).
 - `requirements.lock.txt`: `pip freeze` inside the built image (torch, torchvision and torchaudio excluded), used as a pip constraints file on the next build. The build also uses `kaggle-runtime.txt` as constraints and re-requests the base image's own packages, so every package the Kaggle Runtime also has ends up at Kaggle's version.
 - `wsl_nvml_first.py` + `.pth`: installed into the image's site-packages; initialises NVML at every Python start, because the first `cuInit` segfaults with all four GPUs visible otherwise (`docs/environment.md`). Do not remove it without rerunning the check with four GPUs.
 - `kaggle-runtime.txt`: `pip freeze` plus environment header from a Kaggle GPU notebook, 2026-09-24, token lines removed. Source of truth for version pins.
@@ -46,6 +46,24 @@ Claude Code is pinned at the Dockerfile's `CLAUDE_CODE_VERSION` with `DISABLE_AU
 - Never run git on the host and in the container at the same time; they share one `.git`.
 - The container ignores `.git/hooks/`: `pre-commit install` on Windows writes a CRLF bash script there that Linux cannot run. The image's system git config sets `core.hooksPath` to its own LF hook (`git-hooks/pre-commit`), which runs the same `.pre-commit-config.yaml`. Windows keeps using `.git/hooks/`. The hook's environments (nbstripout, ruff) are built into the image from `.pre-commit-config.yaml`, so after changing that file, rebuild the image. `ruff` on `PATH` (for the post-edit hook in `.claude/settings.json`) is a standalone binary at the pre-commit revision.
 - Shell history is kept in the `rsna-shell-history` volume.
+
+## Start JupyterLab
+
+From the repo root:
+
+    docker compose -f env/docker/compose.yaml up jupyter
+
+Naming the service turns on its `jupyter` profile; a plain `up` or `run train` never starts it. Open the `http://127.0.0.1:8888/lab?token=...` URL printed in the log, in a browser on this server. The port is published on the host's loopback only, so nothing on the network can reach it, and the token is a fresh random one on every start (never committed). With `up -d`, read the URL with `docker compose -f env/docker/compose.yaml logs jupyter`. Stop it with Ctrl+C, or `docker compose -f env/docker/compose.yaml rm -sf jupyter`; a plain `down` skips services whose profile is off.
+
+It runs as `ubuntu` in the same image, with the same mounts and GPUs as `train`, and starts in `/workspace`.
+
+## Run a notebook headless
+
+In a container shell, the way the Submission notebook will be tested offline:
+
+    jupyter nbconvert --to notebook --execute --inplace notebooks/NAME.ipynb
+
+Kaggle's nbconvert 6.4.5 runs the notebook through nbclient 0.5.13 and ipykernel 6.17.1, the Kaggle Runtime's versions, and writes the outputs back into the file (`--output OTHER.ipynb` keeps the original). The exit code is non-zero if a cell raises. From the host, in one line: `docker compose -f env/docker/compose.yaml run --rm train jupyter nbconvert --to notebook --execute --inplace notebooks/NAME.ipynb`. `jupyter execute` from nbclient 0.5.13 runs a notebook but cannot write its outputs. The pre-commit hook strips outputs on commit.
 
 ## Rebuild and refreeze the lock
 

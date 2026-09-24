@@ -9,6 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKER_DIR = ROOT / "env" / "docker"
 PIP_FILES = ("requirements.txt", "requirements.lock.txt")
 CUDA_CEILING = (12, 8)
+# Never run in the Submission notebook, so free of the Kaggle Runtime's versions: current JupyterLab
+# needs a newer jupyter-lsp than Kaggle's JupyterLab 3.6.8 does.
+LOCAL_ONLY = {"jupyterlab", "jupyter-lsp"}
 
 
 def normalize(name):
@@ -25,8 +28,16 @@ def compose_file():
     return yaml.safe_load((DOCKER_DIR / "compose.yaml").read_text(encoding="utf8"))
 
 
+def services():
+    return compose_file()["services"]
+
+
 def train_service():
-    return compose_file()["services"]["train"]
+    return services()["train"]
+
+
+def jupyter_service():
+    return services()["jupyter"]
 
 
 def dockerfile():
@@ -38,7 +49,9 @@ def test_shared_packages_have_the_kaggle_runtime_version():
     for filename in PIP_FILES:
         ours = pins(filename)
         mismatched = {
-            name: (v, kaggle[name]) for name, v in ours.items() if name in kaggle and v != kaggle[name]
+            name: (v, kaggle[name])
+            for name, v in ours.items()
+            if name in kaggle and name not in LOCAL_ONLY and v != kaggle[name]
         }
         assert not mismatched, f"{filename} differs from kaggle-runtime.txt (ours, kaggle): {mismatched}"
 
@@ -58,8 +71,14 @@ def test_loose_requirements_list_the_agreed_packages():
         "albumentations",
         "pytest",
         "polars",
+        "nbclient",
+        "ipykernel",
     }
     assert agreed <= set(pins("requirements.txt"))
+
+
+def test_local_only_packages_exclude_the_submission_notebook_runner():
+    assert not LOCAL_ONLY & {"nbclient", "ipykernel"}, "the headless runner must match the Kaggle Runtime"
 
 
 def test_torch_is_absent_from_pip_files():
@@ -78,10 +97,9 @@ def test_base_image_is_pinned_by_digest_within_the_cuda_ceiling():
 
 
 def test_repo_is_the_only_bind_mount():
-    volumes = train_service()["volumes"]
-    binds = [v for v in volumes if v["type"] == "bind"]
-    assert [b["target"] for b in binds] == ["/workspace"]
-    assert binds[0]["source"] == "../.."
+    for name, service in services().items():
+        binds = [v for v in service["volumes"] if v["type"] == "bind"]
+        assert [(b["source"], b["target"]) for b in binds] == [("../..", "/workspace")], name
 
 
 def named_volumes():
@@ -135,8 +153,34 @@ def test_no_share_path_anywhere():
         assert not re.search(r"\b[Zz]:", text), f"{filename} names Z: (hard rule 3)"
 
 
-def test_service_runs_as_non_root_user():
-    assert train_service()["user"] not in {None, "root", "0", "0:0"}
+def test_services_run_as_non_root_user():
+    for name, service in services().items():
+        assert service.get("user") not in {None, "root", "0", "0:0"}, name
+
+
+def test_jupyter_uses_the_training_image_and_mounts():
+    assert jupyter_service()["image"] == train_service()["image"]
+    assert jupyter_service()["volumes"] == train_service()["volumes"]
+
+
+def test_jupyter_starts_only_behind_a_profile():
+    assert jupyter_service().get("profiles"), "a plain compose up would start JupyterLab"
+    assert not train_service().get("profiles"), "the training service must start without a profile"
+
+
+def test_jupyter_port_is_published_on_loopback_only():
+    ports = jupyter_service()["ports"]
+    assert ports == ["127.0.0.1:8888:8888"]
+
+
+def test_jupyter_keeps_token_authentication():
+    command = " ".join(jupyter_service()["command"])
+    assert "token" not in command.lower(), "the token is left to JupyterLab, printed to the log"
+
+
+def test_only_jupyter_publishes_ports():
+    published = {name for name, service in services().items() if service.get("ports")}
+    assert published <= {"jupyter"}
 
 
 def test_lock_has_only_installable_pins():

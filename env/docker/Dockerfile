@@ -21,11 +21,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # kaggle-runtime.txt's plain pins become constraints, and the base image's own packages are
 # re-requested so pip moves them onto those constraints too. The torch family (torch, torchvision,
 # torchaudio) and torch's own CUDA wheels (nvidia-*, triton) are never re-resolved; if Kaggle's
-# versions of those ever differ from the base's, the contract test says so instead.
+# versions of those ever differ from the base's, the contract test says so instead. JupyterLab and
+# its jupyter-lsp are local only (never in the Submission notebook), so they stay current.
 COPY env/docker/requirements.txt env/docker/requirements.lock.txt env/docker/kaggle-runtime.txt /tmp/pip/
 RUN --mount=type=cache,target=/root/.cache/pip \
     cd /tmp/pip \
-    && grep -E '^[A-Za-z0-9_.-]+==' kaggle-runtime.txt | grep -vE '^(torch|torchvision|torchaudio)==' > kaggle.txt \
+    && grep -E '^[A-Za-z0-9_.-]+==' kaggle-runtime.txt | grep -vE '^(torch|torchvision|torchaudio|jupyterlab|jupyter-lsp)==' > kaggle.txt \
     && pip freeze | grep -oE '^[A-Za-z0-9_.-]+' | grep -vE '^(torch|torchvision|torchaudio|triton|nvidia-.*)$' > base.txt \
     && pip install -r requirements.txt -r base.txt -c requirements.lock.txt -c kaggle.txt \
     && rm -rf /tmp/pip

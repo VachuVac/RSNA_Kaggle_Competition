@@ -1,9 +1,10 @@
 # Training Container services. Start a shell: docker compose -f env/docker/compose.yaml run --rm train
+# Start JupyterLab (profile jupyter): docker compose -f env/docker/compose.yaml up jupyter
 # Paths are relative to this file, so ../.. is the repo root (D:\Vachuskuv_pruser\RSNA).
 name: rsna
 
 services:
-  train:
+  train: &train
     build:
       context: ../..
       dockerfile: env/docker/Dockerfile
@@ -30,6 +31,18 @@ services:
         source: rsna-shell-history   # HISTFILE
         target: /commandhistory
     command: bash
+
+  # Same image, mounts, GPUs and user as train. Behind a profile, so nothing listens unless asked.
+  # Published on the host's loopback only; inside the container it must listen on all interfaces for
+  # Docker to forward to it. The token is JupyterLab's own random one, printed to this service's log.
+  jupyter:
+    <<: *train
+    profiles: [jupyter]
+    stdin_open: false
+    tty: false
+    ports:
+      - "127.0.0.1:8888:8888"
+    command: [jupyter, lab, --ip=0.0.0.0, --port=8888, --no-browser]
 
 # Explicit names, so compose does not prefix them with the project name.
 volumes:

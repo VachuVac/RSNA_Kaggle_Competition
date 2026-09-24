@@ -123,6 +123,12 @@ def test_ruff_matches_the_pre_commit_revision():
     assert image == rev.removeprefix("v")
 
 
+def test_container_runs_its_own_lf_git_hook():
+    hooks_path = re.search(r"core\.hooksPath (\S+)", dockerfile()).group(1)
+    assert re.search(rf"^COPY .*env/docker/git-hooks/pre-commit {hooks_path}/?$", dockerfile(), re.MULTILINE)
+    assert b"\r" not in (DOCKER_DIR / "git-hooks" / "pre-commit").read_bytes(), "sh cannot run a CRLF hook"
+
+
 def test_no_share_path_anywhere():
     for filename in ("compose.yaml", "Dockerfile"):
         text = (DOCKER_DIR / filename).read_text(encoding="utf8")

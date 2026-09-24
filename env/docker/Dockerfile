@@ -40,9 +40,12 @@ COPY --from=ghcr.io/astral-sh/ruff:0.16.7@sha256:c811563e4df1a84b563e6324f357564
 
 # git on the Windows bind mount: /workspace is owned by root, not ubuntu, and NTFS shows every file
 # as executable. The Container Agent commits under its own name and has no credential, so a push
-# fails at once instead of prompting (ADR-0007).
+# fails at once instead of prompting (ADR-0007). The hooks in .git/hooks belong to Windows; the
+# container runs its own (git-hooks/pre-commit says why).
+COPY --chmod=755 env/docker/git-hooks/pre-commit /usr/local/share/rsna-git-hooks/
 RUN git config --system --add safe.directory /workspace \
     && git config --system core.fileMode false \
+    && git config --system core.hooksPath /usr/local/share/rsna-git-hooks \
     && git config --system user.name "Vachuska (Container Agent)" \
     && git config --system user.email vachuvac@cvut.cz
 

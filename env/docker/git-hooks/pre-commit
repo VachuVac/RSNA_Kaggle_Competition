@@ -1,0 +1,6 @@
+#!/bin/sh
+# The Training Container's pre-commit hook, selected by core.hooksPath in the image's system git
+# config. The repo's .git/hooks/pre-commit is written by `pre-commit install` in the Prep Env: CRLF,
+# bash under a /bin/sh shebang, a Windows python path. It cannot run on Linux and is left to Windows.
+exec pre-commit hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit \
+    --hook-dir "$(cd "$(dirname "$0")" && pwd)" -- "$@"

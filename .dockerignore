@@ -7,3 +7,4 @@
 !env/docker/wsl_nvml_first.py
 !env/docker/wsl_nvml_first.pth
 !.pre-commit-config.yaml
+!env/docker/git-hooks/pre-commit

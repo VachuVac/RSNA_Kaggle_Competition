@@ -44,7 +44,7 @@ Claude Code is pinned at the Dockerfile's `CLAUDE_CODE_VERSION` with `DISABLE_AU
 - Commits are authored as `Vachuska (Container Agent)`, so the log shows which side made each one.
 - The Container Agent commits and never pushes: the container has no git credential, and `GIT_TERMINAL_PROMPT=0` makes `git push` fail at once. The Host Agent pushes from Windows.
 - Never run git on the host and in the container at the same time; they share one `.git`.
-- The commit hook runs `pre-commit`. Its hook environments (nbstripout, ruff) are built into the image from `.pre-commit-config.yaml`, so after changing that file, rebuild the image. `ruff` on `PATH` (for the post-edit hook in `.claude/settings.json`) is a standalone binary at the pre-commit revision.
+- The container ignores `.git/hooks/`: `pre-commit install` on Windows writes a CRLF bash script there that Linux cannot run. The image's system git config sets `core.hooksPath` to its own LF hook (`git-hooks/pre-commit`), which runs the same `.pre-commit-config.yaml`. Windows keeps using `.git/hooks/`. The hook's environments (nbstripout, ruff) are built into the image from `.pre-commit-config.yaml`, so after changing that file, rebuild the image. `ruff` on `PATH` (for the post-edit hook in `.claude/settings.json`) is a standalone binary at the pre-commit revision.
 - Shell history is kept in the `rsna-shell-history` volume.
 
 ## Rebuild and refreeze the lock

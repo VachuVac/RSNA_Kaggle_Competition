@@ -10,7 +10,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not slow' -q --import-mode=importlib"
-markers = ["slow: needs CUDA or the Cache"]
+markers = ["slow: needs CUDA or the Cache, or runs for minutes"]
 
 [tool.ruff]
 line-length = 110

@@ -53,7 +53,7 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Per-experiment configs | `configs/exp/NNN-slug.yaml` | |
 | Prep Env definition: create script, loose yml, frozen lock | `env/windows-prep/` | `env/windows-prep/create.ps1` |
 | Training Container definition: image, compose services, pip requirements + lock, Kaggle Runtime record | `env/docker/` | `docker compose -f env/docker/compose.yaml run --rm train` |
-| Training Container check: measurements (CUDA, write access to `/workspace`) and their Markdown report | `src/rsna/container_check.py` | `scripts/check_container.py` (inside the container) |
+| Training Container check: measurements (CUDA, write access to `/workspace`, bind-mount read speed) and their Markdown report | `src/rsna/container_check.py` | `scripts/check_container.py` (inside the container) |
 | Tests (fast, synthetic tensors; no Raw Data) | `tests/test_<module>.py` | `python -m pytest` |
 | Experiment notes | `docs/experiments/NNN-slug.md` | template in `TEMPLATE.md` |
 

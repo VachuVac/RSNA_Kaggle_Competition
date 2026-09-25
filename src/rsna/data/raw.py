@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from pydicom import Dataset, dcmread
 from pydicom.filereader import read_file_meta_info
 from pydicom.pixels import pixel_array
 
@@ -61,6 +62,14 @@ def slice_paths(raw: Path | None, manifest: pd.DataFrame, split: str, study: str
 def read_transfer_syntax(path: Path) -> str:
     """Transfer Syntax UID of one Slice, read from its file meta only (no pixel data)."""
     return str(read_file_meta_info(path).TransferSyntaxUID)
+
+
+def read_header(path: Path) -> Dataset:
+    """Every element of one Slice, file meta in `.file_meta`; pixel data is read but not decoded.
+
+    Raises pydicom's errors for a file that is not DICOM.
+    """
+    return dcmread(path)
 
 
 def decode_slice(path: Path) -> np.ndarray:

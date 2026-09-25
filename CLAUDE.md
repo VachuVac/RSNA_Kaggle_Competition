@@ -42,6 +42,7 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Raw Data manifest: the one enumeration of `Z:`, parquet in `cache/`, verification against the Series table | `src/rsna/preprocess/manifest.py` | `scripts/build_manifest.py` |
 | Raw Data access: building Slice paths from the manifest, DICOM decode | `src/rsna/data/raw.py` | |
 | Raw Data sample: choosing its Studies, the capped idempotent copy into `cache/raw-sample/`, its index | `src/rsna/preprocess/raw_sample.py` | `scripts/copy_raw_sample.py` (Host Agent, Prep Env) |
+| DICOM tag dump: per-tag Slice presence over the Raw Data sample, verdicts for the tags the transform reads, Markdown for `docs/competition/dicom-tags.md` | `src/rsna/preprocess/tag_dump.py` | `scripts/dump_tags.py` (inside the container) |
 | Cache format: reading/writing uint8 arrays, cache versioning | `src/rsna/data/cache.py` | |
 | Datasets and samplers for training (`torch.utils.data`) | `src/rsna/data/dataset.py` | |
 | Data audit: Study/Series/Slice statistics for `docs/experiments/000-data-audit.md`, Markdown rendering | `src/rsna/data/audit.py` | `scripts/audit_data.py` |

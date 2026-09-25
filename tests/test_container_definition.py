@@ -1,5 +1,6 @@
 """The Training Container definition keeps the milestone 2 decisions (ADR-0003, ADR-0006)."""
 
+import json
 import re
 from pathlib import Path
 
@@ -191,6 +192,26 @@ def test_services_run_as_non_root_user():
 
 def test_services_share_the_training_image():
     assert {service["image"] for service in services().values()} == {"rsna-train:dev"}
+
+
+def devcontainer():
+    return json.loads((ROOT / ".devcontainer" / "devcontainer.json").read_text(encoding="utf8"))
+
+
+def test_vscode_reopens_in_the_training_service():
+    config = devcontainer()
+    assert config["dockerComposeFile"] == "../env/docker/compose.yaml"
+    assert (config["service"], config["runServices"]) == ("train", ["train"])
+    assert (config["workspaceFolder"], config["remoteUser"]) == ("/workspace", "ubuntu")
+
+
+def test_vscode_adds_no_mounts_ports_or_privileges():
+    added = {"mounts", "workspaceMount", "runArgs", "appPort", "forwardPorts", "privileged", "capAdd"}
+    assert not added & devcontainer().keys(), "the compose file is the only place mounts and ports are set"
+
+
+def test_closing_vscode_leaves_the_container_running():
+    assert devcontainer()["shutdownAction"] == "none"
 
 
 def test_jupyter_starts_only_behind_a_profile():

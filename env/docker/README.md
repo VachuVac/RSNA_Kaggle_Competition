@@ -55,7 +55,8 @@ The day-to-day way: one long-lived container, started and stopped from Docker De
 
    This creates `rsna-train-1` with every compose setting (GPUs, the one bind mount, the `rsna-*` volumes, user `ubuntu`).
 2. Start and stop it with ▶ / ■ under Containers → `rsna` → `train` in Docker Desktop. Stop/start keeps the same container and its settings. Never use Run on the `rsna-train:dev` image in Docker Desktop: that makes a container with no GPUs, no bind mount and no volumes, and its work is lost when it is deleted.
-3. In VS Code: **Dev Containers: Attach to Running Container…** → `rsna-train-1`, then open the folder `/workspace`. Terminals (Ctrl+`) run inside the container as `ubuntu`; start the Container Agent there with `claude --dangerously-skip-permissions --continue`.
+3. In VS Code, open the repo folder `D:\Vachuskuv_pruser\RSNA` and choose **Reopen in Container** (the pop-up, or Ctrl+Shift+P → **Dev Containers: Reopen in Container**). `.devcontainer/devcontainer.json` holds no container settings of its own. It points VS Code at the compose `train` service, so VS Code starts `rsna-train-1` if it is stopped and opens `/workspace` in it. It adds no mounts or ports; `tests/test_container_definition.py` guards that. Closing VS Code leaves the container running (`shutdownAction: none`), so a training run survives; stop it in Docker Desktop. The first reopen installs the Python extensions inside the container, and may recreate the container once. Nothing is lost if it does: data is on the bind mount and the login is in the volume. **Attach to Running Container…** → `rsna-train-1` also works.
+4. Terminals (Ctrl+`) run inside the container as `ubuntu`. Start the Container Agent there with `claude --dangerously-skip-permissions --continue`. **Reopen Folder Locally** goes back to Windows.
 
 **Before the first attach**, the VS Code user settings (of the profile you use) must contain:
 

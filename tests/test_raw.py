@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000Lossless
 
-from rsna.data.raw import decode_slice, read_transfer_syntax, series_dir, slice_path, slice_paths
+from rsna.data.raw import decode_slice, read_header, read_transfer_syntax, series_dir, slice_path, slice_paths
 
 RAW = Path("Z:/share/raw")
 
@@ -85,3 +85,9 @@ def test_decoded_slice_holds_the_stored_values(tmp_path, make_dicom, syntax):
 def test_transfer_syntax_is_read_from_the_file_meta(tmp_path, make_dicom):
     path = make_dicom(tmp_path / "s.dcm", PIXELS, JPEG2000Lossless)
     assert read_transfer_syntax(path) == "1.2.840.10008.1.2.4.90"
+
+
+@pytest.mark.parametrize("syntax", [ExplicitVRLittleEndian, JPEG2000Lossless])
+def test_slice_decoded_from_its_header_holds_the_stored_values(tmp_path, make_dicom, syntax):
+    path = make_dicom(tmp_path / "s.dcm", PIXELS, syntax)
+    np.testing.assert_array_equal(decode_slice(read_header(path)), PIXELS)

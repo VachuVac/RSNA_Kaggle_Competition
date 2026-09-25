@@ -72,12 +72,14 @@ def read_header(path: Path) -> Dataset:
     return dcmread(path)
 
 
-def decode_slice(path: Path) -> np.ndarray:
+def decode_slice(src: Path | Dataset) -> np.ndarray:
     """Stored pixel values of one single-frame Slice: shape (Rows, Columns), dtype as stored.
 
-    No rescale, windowing or normalisation. Compressed pixel data is always decoded by pylibjpeg
-    (never Pillow or GDCM, even where installed), so every environment yields the same array.
+    `src` is the Slice's path, or its `read_header` result so a caller that needs the header too
+    reads the file once. No rescale, windowing or normalisation. Compressed pixel data is always
+    decoded by pylibjpeg (never Pillow or GDCM, even where installed), so every environment
+    yields the same array.
     Raises pydicom's errors for an unreadable file, and RuntimeError for a transfer syntax that
     pylibjpeg's installed plugins cannot decode (RLE, for one).
     """
-    return pixel_array(path, decoding_plugin="pylibjpeg")
+    return pixel_array(src, decoding_plugin="pylibjpeg")

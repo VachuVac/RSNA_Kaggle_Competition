@@ -54,11 +54,12 @@ def make_raw_tree():
     return write_raw_tree
 
 
-def write_dicom(path: Path, pixels: np.ndarray, transfer_syntax: str) -> Path:
+def write_dicom(path: Path, pixels: np.ndarray, transfer_syntax: str, **tags: object) -> Path:
     """Write a one-frame MONOCHROME2 MR Slice with `pixels` (uint16, 12 bits stored).
 
     Compressed syntaxes are encoded by pydicom, so only those it can encode (JPEG 2000 via
-    pylibjpeg-openjpeg; not JPEG Lossless) are possible here.
+    pylibjpeg-openjpeg; not JPEG Lossless) are possible here. `tags` sets further elements by
+    keyword (e.g. `ImagePositionPatient=[0, 0, 1]`), overriding the defaults.
     """
     ds = Dataset()
     ds.file_meta = FileMetaDataset()
@@ -71,6 +72,9 @@ def write_dicom(path: Path, pixels: np.ndarray, transfer_syntax: str) -> Path:
     ds.PhotometricInterpretation = "MONOCHROME2"
     ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 12, 11, 0
     ds.PixelData = pixels.astype(np.uint16).tobytes()
+    for keyword, value in tags.items():
+        setattr(ds, keyword, value)
+    ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
     if transfer_syntax == pydicom.uid.ImplicitVRLittleEndian:
         ds.file_meta.TransferSyntaxUID = transfer_syntax
     elif transfer_syntax != pydicom.uid.ExplicitVRLittleEndian:

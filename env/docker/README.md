@@ -45,6 +45,29 @@ Claude Code is pinned at the Dockerfile's `CLAUDE_CODE_VERSION` with `DISABLE_AU
 - The container ignores `.git/hooks/`: `pre-commit install` on Windows writes a CRLF bash script there that Linux cannot run. The image's system git config sets `core.hooksPath` to its own LF hook (`git-hooks/pre-commit`), which runs the same `.pre-commit-config.yaml`. Windows keeps using `.git/hooks/`. The hook's environments (nbstripout, ruff) are built into the image from `.pre-commit-config.yaml`, so after changing that file, rebuild the image. `ruff` on `PATH` (for the post-edit hook in `.claude/settings.json`) is a standalone binary at the pre-commit revision.
 - Shell history is kept in the `rsna-shell-history` volume.
 
+## Work from VS Code (long-lived container)
+
+The day-to-day way: one long-lived container, started and stopped from Docker Desktop, with VS Code attached to it.
+
+1. Once, and again after every image rebuild (the old container keeps the old image), from the repo root:
+
+       docker compose -f env/docker/compose.yaml up -d train
+
+   This creates `rsna-train-1` with every compose setting (GPUs, the one bind mount, the `rsna-*` volumes, user `ubuntu`).
+2. Start and stop it with ▶ / ■ under Containers → `rsna` → `train` in Docker Desktop. Stop/start keeps the same container and its settings. Never use Run on the `rsna-train:dev` image in Docker Desktop: that makes a container with no GPUs, no bind mount and no volumes, and its work is lost when it is deleted.
+3. In VS Code: **Dev Containers: Attach to Running Container…** → `rsna-train-1`, then open the folder `/workspace`. Terminals (Ctrl+`) run inside the container as `ubuntu`; start the Container Agent there with `claude --dangerously-skip-permissions --continue`.
+
+**Before the first attach**, the VS Code user settings (of the profile you use) must contain:
+
+    "dev.containers.gitCredentialHelperConfigLocation": "none",
+    "dev.containers.copyGitConfig": false,
+    "dev.containers.dockerCredentialHelper": false,
+    "dev.containers.forwardWSLServices": false
+
+By default, attaching writes a git credential helper into the container that forwards to the Windows GitHub login, and copies the Windows `~/.gitconfig` in. That would let the Container Agent push in bypass mode and would replace its commit identity (ADR-0007). Check after attaching, in a container terminal: `git config --get-all credential.helper` prints nothing, and `git config user.name` prints `Vachuska (Container Agent)`.
+
+VS Code installs its server into `~/.vscode-server` in the container's own filesystem. It is reinstalled automatically after the container is recreated.
+
 ## Start JupyterLab
 
 From the repo root:

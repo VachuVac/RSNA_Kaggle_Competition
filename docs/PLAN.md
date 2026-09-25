@@ -25,6 +25,16 @@ Not done:
 - Preprocessing Pass not started (milestone 4, unblocked; Cache layout recommendation below).
 - Derived Labels: with 58 Labelled Studies they are the main training signal, not an extension; milestone 6 needs to move ahead of or alongside the baseline.
 
+## Next steps (2026-09-25)
+
+Working mode from now on: the **Container Agent** is the default agent (training, inference, code, tests, docs, commits). The **Host Agent** is used only for what the container cannot reach: running anything on `Z:` or in the Prep Env, WSL and Docker Desktop settings, and `git push`.
+
+1. **Milestone 4, Preprocessing Pass**: grill → spec → tickets, as for milestone 2. The Container Agent writes and tests the code against the Raw Data sample. The Host Agent runs the real pass in the Prep Env, because the Raw Data is only on `Z:`.
+2. **In parallel, research** (while the Preprocessing Pass runs):
+   - **Models**: which encoders and aggregation to try. This also settles the model libraries deferred in milestone 2. Flag any library with its own compiled CUDA code, since it needs a build for torch 2.10 cu128.
+   - **Derived Labels**: how to derive labels from Reports in nine languages, and how to validate them on 58 Labelled Studies without overfitting (milestone 6, open question below).
+3. Then milestone 5 (baseline) and milestone 6 (Derived Labels), alongside each other.
+
 ## Milestones
 
 1. **Unblock the download**: done 2026-09-17. Runbook and measured outcome in `docs/experiments/000-data-audit.md`.

@@ -43,11 +43,12 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Raw Data access: building Slice paths from the manifest, DICOM decode | `src/rsna/data/raw.py` | |
 | Raw Data sample: choosing its Studies, the capped idempotent copy into `cache/raw-sample/`, its index | `src/rsna/preprocess/raw_sample.py` | `scripts/copy_raw_sample.py` (Host Agent, Prep Env) |
 | DICOM tag dump: per-tag Slice presence over the Raw Data sample, verdicts for the tags the transform reads, Markdown for `docs/competition/dicom-tags.md` | `src/rsna/preprocess/tag_dump.py` | `scripts/dump_tags.py` (inside the container) |
-| Cache format: reading/writing uint8 arrays, cache versioning | `src/rsna/data/cache.py` | |
+| Per-Series transform shared by the Preprocessing Pass and inference: Slice order, exclusions, Rescale/`MONOCHROME1`, intensity, resize and pad to uint8 at the parameter object's size, Series record (ADR-0008); decoding stays in `raw.py` | `src/rsna/data/transform.py` | |
+| Cache format: version directory named from the transform parameters, `params.json`, atomic `.npy` writes, memory-mapped reads, Series index and exclusions table | `src/rsna/data/cache.py` | |
 | Datasets and samplers for training (`torch.utils.data`) | `src/rsna/data/dataset.py` | |
 | Data audit: Study/Series/Slice statistics for `docs/experiments/000-data-audit.md`, Markdown rendering | `src/rsna/data/audit.py` | `scripts/audit_data.py` |
 | Download from Kaggle to `Z:` (`KAGGLEHUB_CACHE` guard, dry run), promotion to `data/raw` + local tables | `src/rsna/preprocess/download.py` | `scripts/download.ps1` (launcher: Prep Env + log) → `scripts/download.py`; then `scripts/download_finalize.py` |
-| Preprocessing Pass: Raw Data → manifest → Cache | `src/rsna/preprocess/` | `scripts/preprocess.py` |
+| Preprocessing Pass: manifest → parallel, resumable per-Series transform → Cache, throughput log, Cache verifier against the Series table | `src/rsna/preprocess/preprocessing_pass.py` | `scripts/preprocess.py` (Host Agent, Prep Env) |
 | Derived Labels from Reports | `src/rsna/preprocess/reports.py` | `scripts/derive_labels.py` |
 | Model architectures (encoders, Study-level aggregation, heads) | `src/rsna/models/` | |
 | Training loop, losses, metrics (macro AUC), checkpointing | `src/rsna/train/` | `scripts/train.py --config configs/exp/NNN.yaml` |

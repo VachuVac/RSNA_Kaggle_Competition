@@ -2,13 +2,16 @@
 
 Shared by the Preprocessing Pass and inference (docs/adr/0008), so the Submission computes
 exactly the arrays a model was trained on; nothing else reimplements a step of it. Each Slice is
-read once (header and pixels) and decoded with `rsna.data.raw.decode_slice`. Slices are ordered
-by `ImagePositionPatient` projected on the Slice normal, intensities are clipped at per-Series
-percentiles, and every Slice is resized with its aspect kept in millimetres and zero-padded to
-a square. The parameter object fixes every choice and names the Cache version
+read once (header and pixels) and decoded with `rsna.data.raw.decode_slice`, put on one scale
+(Rescale, `MONOCHROME1` inverted), and excluded when undecodable, off the Series plane or at a
+repeated position; excluded Slices are recorded, never replaced by blank ones. Kept Slices are
+ordered by `ImagePositionPatient` projected on the Slice normal, intensities are clipped at
+per-Series percentiles, and every Slice is resized with its aspect kept in millimetres and
+zero-padded to a square. The parameter object fixes every choice and names the Cache version
 (`rsna.data.cache`). Torch-free: the Prep Env imports it.
 """
 
+import logging
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -17,11 +20,30 @@ from typing import TypeVar
 
 import cv2
 import numpy as np
+from pydicom import Dataset
+from pydicom.errors import InvalidDicomError
 
 from rsna.data.raw import decode_slice, read_header
 
 T = TypeVar("T")
 INTERPOLATIONS = {"area": cv2.INTER_AREA, "linear": cv2.INTER_LINEAR}
+EXCLUSION_REASONS = ("decode_error", "off_plane", "duplicate_position")
+# What pydicom and pylibjpeg raise for a file that opens but is not a decodable Slice (not
+# DICOM, truncated, missing or malformed pixel tags, unsupported syntax). OSError is absent on
+# purpose: an unreachable file (dropped share) fails the Series instead of shortening it.
+DECODE_ERRORS = (
+    InvalidDicomError,
+    EOFError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    KeyError,
+    NotImplementedError,
+    RuntimeError,
+)
+# Positions along the normal closer than this are one position (float noise in the tags).
+DUPLICATE_POSITION_MM = 1e-3
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -45,22 +67,41 @@ class TransformParams:
 
 
 @dataclass(frozen=True)
-class SeriesRecord:
-    """What the transform did to one Series; one row of the Cache index.
+class Exclusion:
+    """One Slice listed for a Series but not in its array; one row of the Cache exclusions table.
 
-    `status` is `ok` when an array was produced. Counts are Slices: listed (paths given),
-    decoded, kept (in the array). `order_key` names what ordered the Slices (`position`);
-    `sop_order` holds the kept SOPInstanceUIDs in array order. `rows`, `columns` and
-    `pixel_spacing_row` / `pixel_spacing_column` (mm) are the Series majority at native
-    resolution; `mm_per_pixel` is the size of one Cache pixel; the content occupies
-    `content_height` x `content_width` px at (`pad_top`, `pad_left`) inside the square.
-    `p_low_value` / `p_high_value` are the clip bounds in stored units.
+    `sop` is its SOPInstanceUID (the file name when the file cannot be read), `reason` one of
+    `EXCLUSION_REASONS`, `message` what was found, for a human.
+    """
+
+    sop: str
+    reason: str
+    message: str
+
+
+@dataclass(frozen=True)
+class SeriesRecord:
+    """What the transform did to one Series; one row of the Cache index plus its exclusions.
+
+    `status` is `ok` when an array was produced, `empty` when no Slice was kept, `constant` when
+    the clip bounds are equal. Counts are Slices: listed (paths given), decoded, kept (in the
+    array), excluded per reason. `order_key` names what ordered the kept Slices (`position`,
+    `instance_number`, `sop`; `none` for an empty Series); `sop_order` holds the kept
+    SOPInstanceUIDs in array order. `rows`, `columns` and `pixel_spacing_row` /
+    `pixel_spacing_column` (mm) are the majority of the kept Slices at native resolution;
+    `mm_per_pixel` is the size of one Cache pixel; the content occupies `content_height` x
+    `content_width` px at (`pad_top`, `pad_left`) inside the square. `p_low_value` /
+    `p_high_value` are the clip bounds in rescaled units. Geometry and bounds are 0 or NaN for
+    an empty Series. `exclusions` has one entry per excluded Slice.
     """
 
     status: str
     n_listed: int
     n_decoded: int
     n_kept: int
+    excluded_decode_error: int
+    excluded_off_plane: int
+    excluded_duplicate_position: int
     order_key: str
     sop_order: tuple[str, ...]
     rows: int
@@ -74,62 +115,112 @@ class SeriesRecord:
     pad_left: int
     p_low_value: float
     p_high_value: float
+    exclusions: tuple[Exclusion, ...]
 
 
 @dataclass(frozen=True)
 class _Slice:
     sop: str
-    instance: int
-    position: np.ndarray  # (3,) mm, patient coordinates
-    orientation: tuple[float, ...]  # row then column direction cosines
-    spacing: tuple[float, float]  # mm between rows, between columns
-    pixels: np.ndarray  # (Rows, Columns) float32
+    instance: int | None
+    position: np.ndarray | None  # (3,) mm, patient coordinates
+    normal: np.ndarray | None  # (3,) unit, from the row and column direction cosines
+    orientation: tuple[float, ...] | None  # row then column direction cosines
+    spacing: tuple[float, float] | None  # mm between rows, between columns
+    pixels: np.ndarray  # (Rows, Columns) float32, rescaled, MONOCHROME2
 
 
-def transform_series(paths: Sequence[Path], params: TransformParams) -> tuple[np.ndarray, SeriesRecord]:
+def transform_series(
+    paths: Sequence[Path], params: TransformParams
+) -> tuple[np.ndarray | None, SeriesRecord]:
     """Turn the Slices of one Series into a Cache array and its record.
 
-    `paths` are the Series' Slice files in any order. Returns an array of shape
-    `(S, params.size, params.size)` uint8, S = kept Slices in position order along the Slice
-    normal (ties by `InstanceNumber`), and the `SeriesRecord`. Intensities are clipped at the
-    Series' `p_low` / `p_high` percentiles over all kept Slices at native resolution and scaled
-    to 0-255; rounding to uint8 happens once, after resizing.
+    `paths` are the Series' Slice files in any order. Each Slice is decoded, rescaled
+    (`RescaleSlope` / `RescaleIntercept`, when present) and inverted if `MONOCHROME1`. Slices
+    are excluded, in this order, when they cannot be read or decoded (`decode_error`), when
+    their normal is more than `params.max_normal_deviation_deg` from the Series majority
+    (`off_plane`), or when they repeat an earlier position along the normal
+    (`duplicate_position`, the first in order is kept). Kept Slices are ordered by position
+    along the normal, ties by `InstanceNumber`; if any lacks position or orientation, by
+    `InstanceNumber`; if any lacks that too, by SOPInstanceUID. A Slice of another shape is
+    resized like the others.
+
+    Returns an array of shape `(S, params.size, params.size)` uint8, S = kept Slices in order,
+    and the `SeriesRecord`. Intensities are clipped at the Series' `p_low` / `p_high`
+    percentiles over all kept Slices at native resolution and scaled to 0-255; rounding to uint8
+    happens once, after resizing. The array is `None` when no Slice is kept (status `empty`) or
+    the bounds are equal (status `constant`).
 
     Raises:
-        ValueError: no paths, or the clip bounds are equal (a constant Series).
+        ValueError: no paths, or no kept Slice has `PixelSpacing`.
+        OSError: a Slice file cannot be opened (missing, share dropped); unlike a file that
+            opens but does not decode, that is not the Slice's fault, so the Series fails.
     """
     if not paths:
         raise ValueError("a Series needs at least one Slice")
-    slices = [_read(path) for path in paths]
-    normal = _majority_normal(slices)
-    slices.sort(key=lambda s: (float(s.position @ normal), s.instance))
+    exclusions: list[Exclusion] = []
+    decoded = []
+    for path in paths:
+        # Only the read and decode are guarded: a failure after them is a bug, and must fail the
+        # Series rather than hide as `decode_error` (docs/adr/0008).
+        try:
+            header = read_header(path)
+            stored = decode_slice(header)
+        except DECODE_ERRORS as error:
+            message = f"{type(error).__name__}: {error}"
+            log.warning("decode_error %s: %s", path, message)
+            exclusions.append(Exclusion(path.stem, "decode_error", message))
+            continue
+        decoded.append(_slice(path, header, stored))
 
-    rows, columns = _majority(s.pixels.shape for s in slices)
-    spacing_row, spacing_column = _majority(s.spacing for s in slices)
+    normal = _majority_normal(decoded)
+    kept = _drop_off_plane(decoded, normal, params, exclusions)
+    order_key = _order_key(kept, normal)
+    kept.sort(key=lambda s: _sort_key(s, order_key, normal))
+    if order_key == "position":
+        kept = _drop_duplicate_positions(kept, normal, exclusions)
+
+    counts = {
+        "n_listed": len(paths),
+        "n_decoded": len(decoded),
+        "n_kept": len(kept),
+        **{f"excluded_{reason}": sum(e.reason == reason for e in exclusions) for reason in EXCLUSION_REASONS},
+        "sop_order": tuple(s.sop for s in kept),
+        "exclusions": tuple(exclusions),
+    }
+    if not kept:
+        return None, SeriesRecord(
+            status="empty",
+            order_key="none",
+            rows=0,
+            columns=0,
+            pixel_spacing_row=float("nan"),
+            pixel_spacing_column=float("nan"),
+            mm_per_pixel=float("nan"),
+            content_height=0,
+            content_width=0,
+            pad_top=0,
+            pad_left=0,
+            p_low_value=float("nan"),
+            p_high_value=float("nan"),
+            **counts,
+        )
+
+    rows, columns = _majority(s.pixels.shape for s in kept)
+    spacings = [s.spacing for s in kept if s.spacing is not None]
+    if not spacings:
+        raise ValueError("no kept Slice has PixelSpacing")
+    spacing_row, spacing_column = _majority(spacings)
     height_mm, width_mm = rows * spacing_row, columns * spacing_column
     mm_per_pixel = max(height_mm, width_mm) / params.size
     content_height = round(height_mm / mm_per_pixel)
     content_width = round(width_mm / mm_per_pixel)
     pad_top = (params.size - content_height) // 2
     pad_left = (params.size - content_width) // 2
-
-    low, high = (float(v) for v in np.percentile(_all_pixels(slices), [params.p_low, params.p_high]))
-    if low == high:
-        raise ValueError(f"constant Series: p{params.p_low:g} equals p{params.p_high:g} ({low:g})")
-
-    array = np.full((len(slices), params.size, params.size), params.pad_value, dtype=np.uint8)  # (S, H, W)
-    for i, s in enumerate(slices):
-        resized = _resize(s.pixels, content_height, content_width, params)
-        scaled = np.clip((resized - low) * (255.0 / (high - low)), 0.0, 255.0)
-        array[i, pad_top : pad_top + content_height, pad_left : pad_left + content_width] = np.rint(scaled)
+    low, high = (float(v) for v in np.percentile(_all_pixels(kept), [params.p_low, params.p_high]))
 
     record = SeriesRecord(
-        status="ok",
-        n_listed=len(paths),
-        n_decoded=len(slices),
-        n_kept=len(slices),
-        order_key="position",
-        sop_order=tuple(s.sop for s in slices),
+        status="constant" if low == high else "ok",
+        order_key=order_key,
         rows=rows,
         columns=columns,
         pixel_spacing_row=spacing_row,
@@ -141,26 +232,126 @@ def transform_series(paths: Sequence[Path], params: TransformParams) -> tuple[np
         pad_left=pad_left,
         p_low_value=low,
         p_high_value=high,
+        **counts,
     )
+    if low == high:
+        return None, record
+
+    array = np.full((len(kept), params.size, params.size), params.pad_value, dtype=np.uint8)  # (S, H, W)
+    for i, s in enumerate(kept):
+        resized = _resize(s.pixels, content_height, content_width, params)
+        scaled = np.clip((resized - low) * (255.0 / (high - low)), 0.0, 255.0)
+        array[i, pad_top : pad_top + content_height, pad_left : pad_left + content_width] = np.rint(scaled)
     return array, record
 
 
-def _read(path: Path) -> _Slice:
-    header = read_header(path)
+def _slice(path: Path, header: Dataset, stored: np.ndarray) -> _Slice:
+    orientation = _floats(header, "ImageOrientationPatient", 6)
+    normal = None
+    if orientation is not None:
+        cross = np.cross(orientation[:3], orientation[3:])
+        if np.linalg.norm(cross) > 0:
+            normal = cross / np.linalg.norm(cross)
+    position = _floats(header, "ImagePositionPatient", 3)
+    spacing = _floats(header, "PixelSpacing", 2)
+    instance = header.get("InstanceNumber")
     return _Slice(
-        sop=str(header.SOPInstanceUID),
-        instance=int(header.InstanceNumber),
-        position=np.array([float(v) for v in header.ImagePositionPatient]),
-        orientation=tuple(float(v) for v in header.ImageOrientationPatient),
-        spacing=(float(header.PixelSpacing[0]), float(header.PixelSpacing[1])),
-        pixels=decode_slice(header).astype(np.float32),
+        sop=str(header.get("SOPInstanceUID") or path.stem),
+        instance=None if instance in (None, "") else int(instance),
+        position=None if position is None else np.array(position),
+        normal=normal,
+        orientation=orientation if normal is not None else None,
+        spacing=None if spacing is None else (spacing[0], spacing[1]),
+        pixels=_to_monochrome2(header, stored),
     )
 
 
-def _majority_normal(slices: list[_Slice]) -> np.ndarray:
+def _floats(header: Dataset, keyword: str, n: int) -> tuple[float, ...] | None:
+    value = header.get(keyword)
+    if value is None or value == "":
+        return None
+    values = tuple(float(v) for v in value)
+    return values if len(values) == n else None
+
+
+def _to_monochrome2(header: Dataset, stored: np.ndarray) -> np.ndarray:
+    # Absent Rescale means slope 1, intercept 0 (docs/adr/0008).
+    slope = float(header.get("RescaleSlope") or 1.0)
+    intercept = float(header.get("RescaleIntercept") or 0.0)
+    pixels = stored.astype(np.float32) * np.float32(slope) + np.float32(intercept)
+    if header.get("PhotometricInterpretation") != "MONOCHROME1":
+        return pixels
+    # Mirror inside the stored range, so an inverted Slice lands where a MONOCHROME2 Slice of
+    # the same Series would, not merely with its contrast flipped.
+    bits = int(header.BitsStored)
+    lowest, highest = (
+        (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1) if header.PixelRepresentation else (0, 2**bits - 1)
+    )
+    return np.float32((lowest + highest) * slope + 2 * intercept) - pixels
+
+
+def _majority_normal(slices: list[_Slice]) -> np.ndarray | None:
+    oriented = [s for s in slices if s.orientation is not None]
+    if not oriented:
+        return None
     # Rounded so float noise in the cosines does not split one orientation into many.
-    cosines = np.array(_majority(tuple(round(v, 4) for v in s.orientation) for s in slices))
-    return np.cross(cosines[:3], cosines[3:])
+    cosines = np.array(_majority(tuple(round(v, 4) for v in s.orientation) for s in oriented))
+    normal = np.cross(cosines[:3], cosines[3:])
+    return normal / np.linalg.norm(normal)
+
+
+def _drop_off_plane(
+    slices: list[_Slice], normal: np.ndarray | None, params: TransformParams, exclusions: list[Exclusion]
+) -> list[_Slice]:
+    # A Slice without orientation cannot be judged; it stays and forces the fallback order.
+    kept = []
+    for s in slices:
+        if normal is not None and s.normal is not None:
+            # Signed on purpose: a reversed normal (180 deg) is a mirrored image, not the same view.
+            degrees = float(np.degrees(np.arccos(np.clip(s.normal @ normal, -1.0, 1.0))))
+            if degrees > params.max_normal_deviation_deg:
+                message = f"normal {degrees:.1f} deg from the Series majority"
+                exclusions.append(Exclusion(s.sop, "off_plane", message))
+                continue
+        kept.append(s)
+    return kept
+
+
+def _order_key(slices: list[_Slice], normal: np.ndarray | None) -> str:
+    if normal is not None and all(s.position is not None and s.normal is not None for s in slices):
+        return "position"
+    if all(s.instance is not None for s in slices):
+        return "instance_number"
+    return "sop"
+
+
+def _sort_key(s: _Slice, order_key: str, normal: np.ndarray | None) -> tuple:
+    if order_key == "position":
+        return (_along(s, normal), s.instance is None, s.instance or 0, s.sop)
+    if order_key == "instance_number":
+        return (s.instance, s.sop)
+    return (s.sop,)
+
+
+def _drop_duplicate_positions(
+    slices: list[_Slice], normal: np.ndarray, exclusions: list[Exclusion]
+) -> list[_Slice]:
+    kept = [slices[0]]
+    for s in slices[1:]:
+        if _along(s, normal) == _along(kept[-1], normal):
+            message = (
+                f"same position as {kept[-1].sop} ({float(s.position @ normal):.3f} mm along the normal)"
+            )
+            exclusions.append(Exclusion(s.sop, "duplicate_position", message))
+            continue
+        kept.append(s)
+    return kept
+
+
+def _along(s: _Slice, normal: np.ndarray) -> int:
+    # Position along the normal in steps of DUPLICATE_POSITION_MM, so the sort (ties by
+    # InstanceNumber) and the duplicate check agree on what one position is.
+    return round(float(s.position @ normal) / DUPLICATE_POSITION_MM)
 
 
 def _majority(values: Iterable[T]) -> T:

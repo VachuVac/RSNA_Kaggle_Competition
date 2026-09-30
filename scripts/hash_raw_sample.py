@@ -22,7 +22,13 @@ from pathlib import Path
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.data.cache import library_versions
 from rsna.preprocess.raw_sample import INDEX_FILE, sample_dir
-from rsna.preprocess.sample_hashes import compare_hashes, format_hashes, hash_sample, parse_hashes
+from rsna.preprocess.sample_hashes import (
+    compare_hashes,
+    format_hashes,
+    hash_sample,
+    parse_hashes,
+    parse_versions,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,7 +53,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     hashes = hash_sample(sample, threads=args.threads)
-    text = format_hashes(hashes, library_versions())
     if args.check is not None:
         committed = args.check.read_text(encoding="utf8")
         differences = compare_hashes(parse_hashes(committed), hashes)
@@ -56,11 +61,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"{len(differences)} Series differ from {args.check}:")
         print("\n".join(differences))
-        print("\ncommitted libraries:")
-        print("".join(ln + "\n" for ln in committed.splitlines() if ln.startswith("#")), end="")
-        print("these libraries:")
-        print("".join(ln + "\n" for ln in text.splitlines() if ln.startswith("#")), end="")
+        committed_versions, versions = parse_versions(committed), library_versions()
+        print("\nlibrary: committed / here")
+        for name in sorted(committed_versions.keys() | versions.keys()):
+            print(f"  {name}: {committed_versions.get(name)} / {versions.get(name)}")
         return 1
+    text = format_hashes(hashes, library_versions())
     if args.out is None:
         print(text, end="")
     else:

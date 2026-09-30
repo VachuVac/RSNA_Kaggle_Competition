@@ -35,7 +35,14 @@ ARRAY_SUFFIX = ".npy"
 RECORD_SUFFIX = ".json"
 TMP_SUFFIX = ".tmp"
 # Distributions whose versions decide the arrays' bytes (docs/adr/0008, cross-environment check).
-LIBRARIES = ("numpy", "pydicom", "pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg")
+LIBRARIES = (
+    "numpy",
+    "opencv-python-headless",
+    "pydicom",
+    "pylibjpeg",
+    "pylibjpeg-libjpeg",
+    "pylibjpeg-openjpeg",
+)
 
 
 def version_name(params: TransformParams) -> str:

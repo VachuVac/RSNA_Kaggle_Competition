@@ -19,7 +19,7 @@ All three are set only inside `create.ps1` (process-level `CONDA_PKGS_DIRS`, `PI
 Re-runnable: creates the env if absent, otherwise runs `conda env update` from `environment.yml`, then installs the repo package editable. Add `-Lock` to refreeze `requirements.lock.txt` after changing `environment.yml`. Removing a package from the yml does not uninstall it (conda does not prune pip packages); delete the prefix and re-run for a clean rebuild.
 
 - `environment.yml`: loose specs (Python 3.12 + pip from conda-forge, everything else via pip). Edit this to add packages.
-- `requirements.lock.txt`: `pip freeze` of the last successful install. Reproduce an exact env with
+- `requirements.lock.txt`: `pip freeze` of the last successful install (its header says when a line was edited by hand pending a refreeze). Reproduce an exact env with
   `python -m pip install -r env\windows-prep\requirements.lock.txt` inside a fresh Python 3.12 env.
 
 ## Same arrays as the Training Container

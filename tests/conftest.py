@@ -3,12 +3,14 @@
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pydicom
 import pytest
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import MRImageStorage, generate_uid
 
-from rsna.data.raw import SLICE_SUFFIX, SPLIT_DIRS
+from rsna.data.raw import SLICE_SUFFIX, SPLIT_DIRS, slice_path
+from rsna.preprocess.raw_sample import INDEX_COLUMNS, write_index
 
 PATHS_YAML = """
 windows:
@@ -106,3 +108,36 @@ synthetic:
         encoding="utf8",
     )
     return path
+
+
+def write_raw_sample(sample: Path, series: dict[tuple[str, str, str], list[int]]) -> Path:
+    """Write a Raw Data sample with its index: `{(split, Study, Series): [value per Slice]}`.
+
+    Each Slice is a uniform 6x8 axial Slice of that value, 1 mm apart, with SOPInstanceUID
+    `<Series>.<i>`; the index also lists one `reference/` file that is not written.
+    """
+    rows = []
+    for (split, study, uid), values in series.items():
+        for i, value in enumerate(values):
+            path = slice_path(sample, split, study, uid, f"{uid}.{i}")
+            write_dicom(
+                path,
+                np.full((6, 8), value, dtype=np.uint16),
+                pydicom.uid.ExplicitVRLittleEndian,
+                SOPInstanceUID=path.stem,
+                ImagePositionPatient=[0, 0, float(i)],
+                ImageOrientationPatient=[1, 0, 0, 0, 1, 0],
+                PixelSpacing=[1.0, 1.0],
+                InstanceNumber=i + 1,
+            )
+            rows.append(
+                [path.relative_to(sample).as_posix(), path.stat().st_size, split, study, uid, path.stem, ""]
+            )
+    rows.append(["reference/MR_small_implicit.dcm", 1, "reference", None, None, None, ""])
+    write_index(pd.DataFrame(rows, columns=INDEX_COLUMNS), sample)
+    return sample
+
+
+@pytest.fixture
+def make_raw_sample():
+    return write_raw_sample

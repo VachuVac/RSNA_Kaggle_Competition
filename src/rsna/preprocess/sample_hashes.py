@@ -5,8 +5,9 @@ transform (`rsna.data.transform`) in the Training Container and the Kaggle Runti
 library versions (env/windows-prep/environment.yml) make identical arrays likely; this module
 measures it. `hash_sample` runs the transform over every Series of the Raw Data sample and
 hashes each array, `format_hashes` / `parse_hashes` turn the result into the committed text
-file and back, and `compare_hashes` lists every Series whose outcome differs. Torch-free: the
-Prep Env runs it (`scripts/hash_raw_sample.py`).
+file and back (`parse_versions` reads the library versions it records), and `compare_hashes`
+lists every Series whose outcome differs. Torch-free: the Prep Env runs it
+(`scripts/hash_raw_sample.py`).
 """
 
 import hashlib
@@ -33,16 +34,16 @@ def array_hash(array: np.ndarray) -> str:
     return hashlib.sha256(shape.encode("ascii") + b":" + np.ascontiguousarray(array).tobytes()).hexdigest()
 
 
-def hash_sample(sample: Path, params: TransformParams | None = None, *, threads: int = 1) -> pd.DataFrame:
+def hash_sample(sample: Path, *, threads: int = 1) -> pd.DataFrame:
     """Transform every Series of the Raw Data sample at `sample` and hash each array.
 
     Reads the sample's index (`rsna.preprocess.raw_sample`); its `reference/` files are not
-    Series and are skipped. `params` defaults to `TransformParams()`, the Cache's parameters.
+    Series and are skipped. The transform runs with `TransformParams()`, the Cache's parameters.
     Returns one row per Series with `HASH_COLUMNS`, sorted by SeriesInstanceUID: the Series
     record's status and kept-Slice count, and `array_hash` of the array (empty when the
     transform returns none). `threads` is passed to the transform and does not change the result.
     """
-    params = TransformParams() if params is None else params
+    params = TransformParams()
     index = read_index(sample)
     slices = index[index["split"].isin(SPLIT_DIRS)]
     rows = []
@@ -58,6 +59,11 @@ def format_hashes(hashes: pd.DataFrame, versions: dict[str, str | None]) -> str:
     """The committed text form: one `# name version` comment per library, then a TSV of `hashes`."""
     header = "".join(f"# {name} {version}\n" for name, version in versions.items())
     return header + hashes[HASH_COLUMNS].to_csv(sep="\t", index=False, lineterminator="\n")
+
+
+def parse_versions(text: str) -> dict[str, str]:
+    """The library versions in the comment lines `format_hashes` wrote, as `{name: version}`."""
+    return dict(ln[2:].split(" ", 1) for ln in text.splitlines() if ln.startswith("# "))
 
 
 def parse_hashes(text: str) -> pd.DataFrame:

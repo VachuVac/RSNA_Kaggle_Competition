@@ -313,6 +313,7 @@ def test_an_ok_series_whose_array_is_gone_is_reported(tmp_path, make_dicom):
     report = verify_cache(directory, series_table())
 
     assert report.ok_without_array == [("train", "1", "1.2")]
+    assert not report.ok
 
 
 def test_an_array_whose_shape_disagrees_with_the_index_is_reported(tmp_path, make_dicom):
@@ -322,6 +323,7 @@ def test_an_array_whose_shape_disagrees_with_the_index_is_reported(tmp_path, mak
     report = verify_cache(directory, series_table())
 
     assert [series_id for series_id, _ in report.shape_mismatches] == [("train", "1", "1.1")]
+    assert not report.ok
 
 
 def test_an_array_whose_dtype_disagrees_with_the_index_is_reported(tmp_path, make_dicom):
@@ -331,6 +333,27 @@ def test_an_array_whose_dtype_disagrees_with_the_index_is_reported(tmp_path, mak
     report = verify_cache(directory, series_table())
 
     assert [series_id for series_id, _ in report.shape_mismatches] == [("test", "9", "9.1")]
+    assert not report.ok
+
+
+def test_an_unreadable_array_is_reported(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    cache.array_path(directory, "1.1").write_bytes(b"not an array")
+
+    report = verify_cache(directory, series_table())
+
+    assert [series_id for series_id, _ in report.shape_mismatches] == [("train", "1", "1.1")]
+    assert not report.ok
+
+
+def test_geometry_counts_absent_from_the_index_are_not_recorded_rather_than_zero(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    cache.write_index(directory, cache.read_index(directory).drop(columns=["kept_other_shape"]))
+
+    report = verify_cache(directory, series_table())
+
+    assert report.odd_geometry["other shape"] is None
+    assert "other shape not recorded" in report.format()
 
 
 def test_verification_counts_statuses_exclusion_reasons_and_order_keys(tmp_path, make_dicom):
@@ -343,6 +366,48 @@ def test_verification_counts_statuses_exclusion_reasons_and_order_keys(tmp_path,
     assert report.order_keys == {"position": 3, "none": 1}
 
 
+def test_failed_series_are_listed_with_their_error(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    failed = {"split": "train", "StudyInstanceUID": "3", "SeriesInstanceUID": "3.1", "status": "failed",
+              "error": "OSError('share dropped')"}  # fmt: skip
+    cache.write_index(directory, pd.concat([cache.read_index(directory), pd.DataFrame([failed])]))
+
+    report = verify_cache(directory, series_table([*TABLE, ("train", "3", "3.1")]))
+
+    assert report.failed_series == [(("train", "3", "3.1"), "OSError('share dropped')")]
+    assert "failed Series: 1 (20.00% of the index)" in report.format()  # 1 of 5 indexed
+
+
+def test_a_failed_series_does_not_fail_the_verdict(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    failed = {"split": "train", "StudyInstanceUID": "3", "SeriesInstanceUID": "3.1", "status": "failed",
+              "error": "OSError('share dropped')"}  # fmt: skip
+    cache.write_index(directory, pd.concat([cache.read_index(directory), pd.DataFrame([failed])]))
+
+    report = verify_cache(directory, series_table([*TABLE, ("train", "3", "3.1")]))
+
+    assert report.ok
+
+
+def test_verification_sums_kept_slices_with_odd_geometry(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    index = cache.read_index(directory).set_index("SeriesInstanceUID")
+    index.loc["1.1", "kept_other_shape"] = 2
+    index.loc["1.2", "kept_other_shape"] = 1
+    index.loc["9.1", "kept_without_spacing"] = 2
+    cache.write_index(directory, index.reset_index())
+
+    report = verify_cache(directory, series_table())
+
+    # Per kind: kept Slices, then Series with any.
+    assert report.odd_geometry == {
+        "other shape": (3, 2),
+        "without position": (0, 0),
+        "without orientation": (0, 0),
+        "without spacing": (2, 1),
+    }
+
+
 def test_verification_report_formats_the_headline_numbers(tmp_path, make_dicom):
     directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
 
@@ -353,7 +418,8 @@ def test_verification_report_formats_the_headline_numbers(tmp_path, make_dicom):
     assert "status: ok 3, empty 1" in text
     assert "excluded Slices by reason: decode_error 2" in text
     assert "order keys: position 3, none 1" in text
-    assert text.endswith("verdict: MISSING SERIES")
+    assert "kept Slices with odd geometry: other shape 0 in 0 Series," in text
+    assert text.endswith("verdict: FAILED (missing Series)")
 
 
 def script(*args):
@@ -411,6 +477,16 @@ def test_script_verify_exits_one_on_a_missing_series(tmp_path, make_dicom, synth
 
     assert result.returncode == 1
     assert "train/3/3.1" in result.stdout
+
+
+def test_script_verify_exits_one_on_an_ok_series_without_an_array(tmp_path, make_dicom, synthetic_paths_yaml):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    cache.array_path(directory, "9.1").unlink()
+    write_series_tables(tmp_path / "cache" / "tables")
+
+    result = script("--profile", "synthetic", "--paths", str(synthetic_paths_yaml), "--verify")
+
+    assert result.returncode == 1
 
 
 def test_script_verify_exits_two_without_an_index(tmp_path, synthetic_paths_yaml):

@@ -29,7 +29,7 @@ import pandas as pd
 
 from rsna.data import cache
 from rsna.data.raw import SPLIT_DIRS, slice_path
-from rsna.data.transform import TransformParams, transform_series
+from rsna.data.transform import ODD_GEOMETRY_FIELDS, TransformParams, transform_series
 from rsna.preprocess.manifest import SERIES_KEY, SeriesId
 
 log = logging.getLogger(__name__)
@@ -244,12 +244,14 @@ class _Progress:
 
 @dataclass(frozen=True)
 class CacheReport:
-    """Outcome of `verify_cache`. `ok` is False only when a Series from the table is not indexed.
+    """Outcome of `verify_cache`. `ok` is False when the Cache cannot be trusted for training.
 
     Identifier lists are sorted `(split, StudyInstanceUID, SeriesInstanceUID)`;
-    `shape_mismatches` pairs a Series with what was found against what the index implies. The counts
-    map a status, an exclusion reason or an order key to its number of Series (Slices for
-    reasons), most frequent first.
+    `shape_mismatches` pairs a Series with what was found against what the index implies,
+    `failed_series` with its error. The counts map a status, an exclusion reason or an order
+    key to its number of Series (Slices for reasons), most frequent first. `odd_geometry` maps
+    each of `ODD_GEOMETRY_FIELDS`, without its `kept_` prefix, to (kept Slices, Series with any),
+    or `None` when the index does not record it.
     """
 
     directory: Path
@@ -262,11 +264,23 @@ class CacheReport:
     statuses: dict[str, int] = field(default_factory=dict)
     exclusion_reasons: dict[str, int] = field(default_factory=dict)
     order_keys: dict[str, int] = field(default_factory=dict)
+    failed_series: list[tuple[SeriesId, str]] = field(default_factory=list)
+    odd_geometry: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+
+    @property
+    def problems(self) -> list[str]:
+        """What makes the Cache untrustworthy; `failed` and extra Series are only reported."""
+        found = {
+            "missing Series": self.missing_series,
+            "ok Series without an array": self.ok_without_array,
+            "arrays disagreeing with the index": self.shape_mismatches,
+        }
+        return [name for name, items in found.items() if items]
 
     @property
     def ok(self) -> bool:
-        """True unless a Series listed in the table is absent from the index."""
-        return not self.missing_series
+        """True unless a Series is missing, or an `ok` Series' array is absent or wrong."""
+        return not self.problems
 
     def format(self, max_listed: int = 20) -> str:
         """Human-readable report; long identifier lists are truncated to `max_listed`."""
@@ -281,10 +295,17 @@ class CacheReport:
             *_listed(self.ok_without_array, max_listed),
             f"arrays whose shape or dtype disagrees with the index: {len(self.shape_mismatches)}",
             *_listed([(*i, message) for i, message in self.shape_mismatches], max_listed),
+            (
+                f"failed Series: {len(self.failed_series)} "
+                f"({_share(len(self.failed_series), self.n_indexed)} of the index)"
+            ),
+            *_listed([(*i, error) for i, error in self.failed_series], max_listed),
             "status: " + _counts(self.statuses),
             "excluded Slices by reason: " + _counts(self.exclusion_reasons),
             "order keys: " + _counts(self.order_keys),
-            "verdict: " + ("OK" if self.ok else "MISSING SERIES"),
+            "kept Slices with odd geometry: "
+            + ", ".join(f"{k} {_slices_in_series(v)}" for k, v in self.odd_geometry.items()),
+            "verdict: " + ("OK" if self.ok else f"FAILED ({', '.join(self.problems)})"),
         ]
         return "\n".join(lines)
 
@@ -295,7 +316,8 @@ def verify_cache(directory: Path, series_table: pd.DataFrame) -> CacheReport:
     Reads the index, the exclusions table and `params.json` through `rsna.data.cache` and opens
     every `ok` Series' array memory-mapped (only its header is read). An `ok` Series must have
     an array of shape `(n_kept, size, size)` and dtype uint8, `size` from the parameters.
-    `series_table` needs the `SERIES_KEY` columns.
+    `failed` Series are listed with the error the index keeps. `series_table` needs the
+    `SERIES_KEY` columns.
 
     Raises:
         FileNotFoundError: `directory` has no index or exclusions table (the pass has not
@@ -308,8 +330,8 @@ def verify_cache(directory: Path, series_table: pd.DataFrame) -> CacheReport:
     in_table = _series_ids(series_table)
 
     ok_without_array, mismatches = [], []
-    for row in index[index["status"] == "ok"].itertuples(index=False):
-        series_id = (row.split, row.StudyInstanceUID, row.SeriesInstanceUID)
+    ok = index[index["status"] == "ok"]
+    for series_id, row in zip(_series_id_list(ok), ok.itertuples(index=False), strict=True):
         if not cache.array_path(directory, row.SeriesInstanceUID).is_file():
             ok_without_array.append(series_id)
             continue
@@ -322,6 +344,8 @@ def verify_cache(directory: Path, series_table: pd.DataFrame) -> CacheReport:
         if array.shape != expected or array.dtype != np.uint8:
             mismatches.append((series_id, f"{array.shape} {array.dtype}, expected {expected} uint8"))
 
+    failed = index[index["status"] == "failed"]
+    failed_series = list(zip(_series_id_list(failed), failed["error"].astype(str), strict=True))
     return CacheReport(
         directory=directory,
         n_indexed=len(indexed),
@@ -334,11 +358,35 @@ def verify_cache(directory: Path, series_table: pd.DataFrame) -> CacheReport:
         exclusion_reasons=_value_counts(excluded["reason"]),
         # An index of no Series has only the key and status columns.
         order_keys=_value_counts(index["order_key"]) if "order_key" in index else {},
+        failed_series=sorted(failed_series),
+        odd_geometry={
+            field.removeprefix("kept_").replace("_", " "): _slices_and_series(index, field)
+            for field in ODD_GEOMETRY_FIELDS
+        },
     )
 
 
+def _series_id_list(frame: pd.DataFrame) -> list[SeriesId]:
+    return list(frame[SERIES_KEY].itertuples(index=False, name=None))
+
+
 def _series_ids(frame: pd.DataFrame) -> set[SeriesId]:
-    return set(frame[SERIES_KEY].itertuples(index=False, name=None))
+    return set(_series_id_list(frame))
+
+
+def _slices_and_series(index: pd.DataFrame, column: str) -> tuple[int, int] | None:
+    if column not in index:
+        return None  # a Cache built before the record had the count
+    counts = index[column].fillna(0)  # `failed` rows have no counts
+    return int(counts.sum()), int((counts > 0).sum())
+
+
+def _share(part: int, whole: int) -> str:
+    return f"{part / whole:.2%}" if whole else "n/a"
+
+
+def _slices_in_series(counts: tuple[int, int] | None) -> str:
+    return "not recorded" if counts is None else f"{counts[0]:,} in {counts[1]:,} Series"
 
 
 def _value_counts(column: pd.Series) -> dict[str, int]:

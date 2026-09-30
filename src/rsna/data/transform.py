@@ -29,6 +29,13 @@ from rsna.data.raw import decode_slice, read_header
 T = TypeVar("T")
 INTERPOLATIONS = {"area": cv2.INTER_AREA, "linear": cv2.INTER_LINEAR}
 EXCLUSION_REASONS = ("decode_error", "off_plane", "duplicate_position")
+# SeriesRecord fields counting kept Slices with odd geometry (story 43).
+ODD_GEOMETRY_FIELDS = (
+    "kept_other_shape",
+    "kept_without_position",
+    "kept_without_orientation",
+    "kept_without_spacing",
+)
 # What pydicom and pylibjpeg raise for a file that opens but is not a decodable Slice (not
 # DICOM, truncated, missing or malformed pixel tags, unsupported syntax). OSError is absent on
 # purpose: an unreachable file (dropped share) fails the Series instead of shortening it.

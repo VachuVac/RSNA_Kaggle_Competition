@@ -26,9 +26,11 @@ After the pass, verify the finished Cache version against the Series tables (the
     python scripts/preprocess.py --verify [--cache-root DIR]
 
 Prints missing and extra Series, `ok` Series without an array, arrays whose shape or dtype
-disagrees with the index, and counts per status, exclusion reason and order key. Exits 1 when a
-Series of the tables is missing from the index, 2 when the version has no index (the pass has
-not finished) or the tables are absent.
+disagrees with the index, `failed` Series with their error, counts per status, exclusion reason
+and order key, and kept Slices with odd geometry (another shape, no position, orientation or
+PixelSpacing). Exits 1 when a Series of the tables is missing from the index or an `ok` Series'
+array is absent or wrong (failed and extra Series do not count), 2 when the version has no index
+(the pass has not finished) or the tables are absent.
 """
 
 import argparse

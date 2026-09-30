@@ -48,7 +48,7 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Datasets and samplers for training (`torch.utils.data`) | `src/rsna/data/dataset.py` | |
 | Data audit: Study/Series/Slice statistics for `docs/experiments/000-data-audit.md`, Markdown rendering | `src/rsna/data/audit.py` | `scripts/audit_data.py` |
 | Download from Kaggle to `Z:` (`KAGGLEHUB_CACHE` guard, dry run), promotion to `data/raw` + local tables | `src/rsna/preprocess/download.py` | `scripts/download.ps1` (launcher: Prep Env + log) → `scripts/download.py`; then `scripts/download_finalize.py` |
-| Preprocessing Pass: manifest → parallel (spawn process pool × Slice-reading threads), resumable per-Series transform → Cache, 1 % failure abort, throughput log in `logs/preprocess.log`, Cache verifier against the Series table | `src/rsna/preprocess/preprocessing_pass.py` | `scripts/preprocess.py` (Host Agent, Prep Env) |
+| Preprocessing Pass: manifest → parallel (spawn process pool × Slice-reading threads), resumable per-Series transform → Cache, 1 % failure abort, throughput log in `logs/preprocess.log`, Cache verifier against the Series table | `src/rsna/preprocess/preprocessing_pass.py` | `scripts/preprocess.py` (Host Agent, Prep Env); `--verify` for the verifier |
 | Derived Labels from Reports | `src/rsna/preprocess/reports.py` | `scripts/derive_labels.py` |
 | Model architectures (encoders, Study-level aggregation, heads) | `src/rsna/models/` | |
 | Training loop, losses, metrics (macro AUC), checkpointing | `src/rsna/train/` | `scripts/train.py --config configs/exp/NNN.yaml` |

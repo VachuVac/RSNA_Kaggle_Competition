@@ -9,7 +9,9 @@ held to one thread. A worker writes the Series' array and then its record throug
 `rsna.data.cache`, so the pass resumes: a Series with a record is skipped, and the index and
 exclusions table are assembled from all records at the end. A Series whose transform raises is
 `failed`, gets no record (the next run retries it) and aborts the run when more than
-`MAX_FAILED_FRACTION` of the index would be failed. The entry point is `scripts/preprocess.py`.
+`MAX_FAILED_FRACTION` of the index would be failed. `verify_cache` then checks a finished Cache
+version against the Series table, as `verify_manifest` checks the manifest. The entry point is
+`scripts/preprocess.py`.
 """
 
 import logging
@@ -18,16 +20,17 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from rsna.data import cache
 from rsna.data.raw import SPLIT_DIRS, slice_path
 from rsna.data.transform import TransformParams, transform_series
-from rsna.preprocess.manifest import SERIES_KEY
+from rsna.preprocess.manifest import SERIES_KEY, SeriesId
 
 log = logging.getLogger(__name__)
 
@@ -237,6 +240,120 @@ class _Progress:
             self.done, self.total, self.failed, elapsed, rate, self.slices / elapsed,
             self.bytes / elapsed / 1e6, eta / 60,
         )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class CacheReport:
+    """Outcome of `verify_cache`. `ok` is False only when a Series from the table is not indexed.
+
+    Identifier lists are sorted `(split, StudyInstanceUID, SeriesInstanceUID)`;
+    `shape_mismatches` pairs a Series with what was found against what the index implies. The counts
+    map a status, an exclusion reason or an order key to its number of Series (Slices for
+    reasons), most frequent first.
+    """
+
+    directory: Path
+    n_indexed: int
+    n_table: int
+    missing_series: list[SeriesId] = field(default_factory=list)
+    extra_series: list[SeriesId] = field(default_factory=list)
+    ok_without_array: list[SeriesId] = field(default_factory=list)
+    shape_mismatches: list[tuple[SeriesId, str]] = field(default_factory=list)
+    statuses: dict[str, int] = field(default_factory=dict)
+    exclusion_reasons: dict[str, int] = field(default_factory=dict)
+    order_keys: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        """True unless a Series listed in the table is absent from the index."""
+        return not self.missing_series
+
+    def format(self, max_listed: int = 20) -> str:
+        """Human-readable report; long identifier lists are truncated to `max_listed`."""
+        lines = [
+            f"Cache version: {self.directory}",
+            f"Series in index: {self.n_indexed:,} (table: {self.n_table:,})",
+            f"Series in table but missing from the index: {len(self.missing_series)}",
+            *_listed(self.missing_series, max_listed),
+            f"Series in the index but not in table: {len(self.extra_series)}",
+            *_listed(self.extra_series, max_listed),
+            f"ok Series without an array: {len(self.ok_without_array)}",
+            *_listed(self.ok_without_array, max_listed),
+            f"arrays whose shape or dtype disagrees with the index: {len(self.shape_mismatches)}",
+            *_listed([(*i, message) for i, message in self.shape_mismatches], max_listed),
+            "status: " + _counts(self.statuses),
+            "excluded Slices by reason: " + _counts(self.exclusion_reasons),
+            "order keys: " + _counts(self.order_keys),
+            "verdict: " + ("OK" if self.ok else "MISSING SERIES"),
+        ]
+        return "\n".join(lines)
+
+
+def verify_cache(directory: Path, series_table: pd.DataFrame) -> CacheReport:
+    """Check the finished Cache version `directory` against the Series table (`load_series_table`).
+
+    Reads the index, the exclusions table and `params.json` through `rsna.data.cache` and opens
+    every `ok` Series' array memory-mapped (only its header is read). An `ok` Series must have
+    an array of shape `(n_kept, size, size)` and dtype uint8, `size` from the parameters.
+    `series_table` needs the `SERIES_KEY` columns.
+
+    Raises:
+        FileNotFoundError: `directory` has no index or exclusions table (the pass has not
+            finished, or aborted).
+    """
+    index = cache.read_index(directory)
+    excluded = cache.read_exclusions(directory)
+    size = cache.read_params(directory)["params"]["size"]
+    indexed = _series_ids(index)
+    in_table = _series_ids(series_table)
+
+    ok_without_array, mismatches = [], []
+    for row in index[index["status"] == "ok"].itertuples(index=False):
+        series_id = (row.split, row.StudyInstanceUID, row.SeriesInstanceUID)
+        if not cache.array_path(directory, row.SeriesInstanceUID).is_file():
+            ok_without_array.append(series_id)
+            continue
+        expected = (int(row.n_kept), size, size)
+        try:
+            array = cache.read_array(directory, row.SeriesInstanceUID)
+        except (OSError, ValueError) as error:  # a truncated or foreign file
+            mismatches.append((series_id, f"unreadable: {error}"))
+            continue
+        if array.shape != expected or array.dtype != np.uint8:
+            mismatches.append((series_id, f"{array.shape} {array.dtype}, expected {expected} uint8"))
+
+    return CacheReport(
+        directory=directory,
+        n_indexed=len(indexed),
+        n_table=len(in_table),
+        missing_series=sorted(in_table - indexed),
+        extra_series=sorted(indexed - in_table),
+        ok_without_array=sorted(ok_without_array),
+        shape_mismatches=sorted(mismatches),
+        statuses=_value_counts(index["status"]),
+        exclusion_reasons=_value_counts(excluded["reason"]),
+        # An index of no Series has only the key and status columns.
+        order_keys=_value_counts(index["order_key"]) if "order_key" in index else {},
+    )
+
+
+def _series_ids(frame: pd.DataFrame) -> set[SeriesId]:
+    return set(frame[SERIES_KEY].itertuples(index=False, name=None))
+
+
+def _value_counts(column: pd.Series) -> dict[str, int]:
+    return {str(k): int(v) for k, v in column.value_counts().items()}
+
+
+def _counts(counts: dict[str, int]) -> str:
+    return ", ".join(f"{k} {v:,}" for k, v in counts.items()) or "none"
+
+
+def _listed(ids: list[tuple[str, ...]], max_listed: int) -> list[str]:
+    lines = ["  " + "/".join(i[:3]) + "".join(f": {x}" for x in i[3:]) for i in ids[:max_listed]]
+    if len(ids) > max_listed:
+        lines.append(f"  ... {len(ids) - max_listed} more")
+    return lines
 
 
 def head_commit(repo: Path) -> str | None:

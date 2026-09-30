@@ -13,7 +13,7 @@ from rsna.data import cache
 from rsna.data.raw import slice_path
 from rsna.data.transform import TransformParams
 from rsna.preprocess.manifest import MANIFEST_FILE, build_manifest, write_manifest
-from rsna.preprocess.preprocessing_pass import PassAbortedError, run_pass
+from rsna.preprocess.preprocessing_pass import PassAbortedError, run_pass, verify_cache
 from rsna.preprocess.raw_sample import read_index, sample_dir
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "preprocess.py"
@@ -255,6 +255,92 @@ def test_split_filter_processes_only_that_split(tmp_path, make_dicom):
     assert cache.read_index(result.directory)["SeriesInstanceUID"].tolist() == ["9.1"]
 
 
+# Every Series of write_raw_data, the empty 2.1 included, as the Series table lists it.
+TABLE = [("train", "1", "1.1"), ("train", "1", "1.2"), ("train", "2", "2.1"), ("test", "9", "9.1")]
+
+
+def series_table(rows=TABLE):
+    return pd.DataFrame(rows, columns=["split", "StudyInstanceUID", "SeriesInstanceUID"])
+
+
+def test_a_complete_cache_verifies_clean(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+
+    report = verify_cache(directory, series_table())
+
+    assert report.ok
+    assert (report.missing_series, report.extra_series) == ([], [])
+    assert (report.ok_without_array, report.shape_mismatches) == ([], [])
+
+
+def test_series_in_table_but_not_in_the_index_is_missing(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+
+    report = verify_cache(directory, series_table([*TABLE, ("train", "3", "3.1")]))
+
+    assert report.missing_series == [("train", "3", "3.1")]
+    assert not report.ok
+
+
+def test_series_in_the_index_but_not_in_table_is_extra_and_not_blocking(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+
+    report = verify_cache(directory, series_table(TABLE[1:]))
+
+    assert report.extra_series == [("train", "1", "1.1")]
+    assert report.ok
+
+
+def test_an_ok_series_whose_array_is_gone_is_reported(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    cache.array_path(directory, "1.2").unlink()
+
+    report = verify_cache(directory, series_table())
+
+    assert report.ok_without_array == [("train", "1", "1.2")]
+
+
+def test_an_array_whose_shape_disagrees_with_the_index_is_reported(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    cache.write_array(directory, "1.1", np.zeros((2, 256, 256), np.uint8))  # the index says 3 Slices
+
+    report = verify_cache(directory, series_table())
+
+    assert [series_id for series_id, _ in report.shape_mismatches] == [("train", "1", "1.1")]
+
+
+def test_an_array_whose_dtype_disagrees_with_the_index_is_reported(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+    cache.write_array(directory, "9.1", np.zeros((2, 256, 256), np.float32))
+
+    report = verify_cache(directory, series_table())
+
+    assert [series_id for series_id, _ in report.shape_mismatches] == [("test", "9", "9.1")]
+
+
+def test_verification_counts_statuses_exclusion_reasons_and_order_keys(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+
+    report = verify_cache(directory, series_table())
+
+    assert report.statuses == {"ok": 3, "empty": 1}
+    assert report.exclusion_reasons == {"decode_error": 2}
+    assert report.order_keys == {"position": 3, "none": 1}
+
+
+def test_verification_report_formats_the_headline_numbers(tmp_path, make_dicom):
+    directory = run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path).directory
+
+    text = verify_cache(directory, series_table([*TABLE, ("train", "3", "3.1")])).format()
+
+    assert "Series in table but missing from the index: 1" in text
+    assert "train/3/3.1" in text
+    assert "status: ok 3, empty 1" in text
+    assert "excluded Slices by reason: decode_error 2" in text
+    assert "order keys: position 3, none 1" in text
+    assert text.endswith("verdict: MISSING SERIES")
+
+
 def script(*args):
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, check=False)
 
@@ -283,12 +369,49 @@ def test_script_exits_non_zero_when_the_pass_aborts(tmp_path, make_dicom, synthe
     assert not (tmp_path / "cache" / "s256-mmpad-p005-995" / cache.INDEX_FILE).exists()
 
 
+def write_series_tables(tables, rows=TABLE):
+    tables.mkdir(parents=True, exist_ok=True)
+    for split, name in (("train", "train_series.csv"), ("test", "test_series.csv")):
+        chosen = [(study, series) for s, study, series in rows if s == split]
+        pd.DataFrame(chosen, columns=["StudyInstanceUID", "SeriesInstanceUID"]).to_csv(
+            tables / name, index=False
+        )
+
+
+def test_script_verify_exits_zero_on_a_complete_cache(tmp_path, make_dicom, synthetic_paths_yaml):
+    run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path)
+    write_series_tables(tmp_path / "cache" / "tables")
+
+    result = script("--profile", "synthetic", "--paths", str(synthetic_paths_yaml), "--verify")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "verdict: OK" in result.stdout
+
+
+def test_script_verify_exits_one_on_a_missing_series(tmp_path, make_dicom, synthetic_paths_yaml):
+    run(write_raw_data(tmp_path / "raw", make_dicom), tmp_path)
+    write_series_tables(tmp_path / "cache" / "tables", [*TABLE, ("train", "3", "3.1")])
+
+    result = script("--profile", "synthetic", "--paths", str(synthetic_paths_yaml), "--verify")
+
+    assert result.returncode == 1
+    assert "train/3/3.1" in result.stdout
+
+
+def test_script_verify_exits_two_without_an_index(tmp_path, synthetic_paths_yaml):
+    write_series_tables(tmp_path / "cache" / "tables")
+
+    result = script("--profile", "synthetic", "--paths", str(synthetic_paths_yaml), "--verify")
+
+    assert result.returncode == 2
+
+
 def test_script_help_documents_every_flag():
     result = script("--help")
 
     assert result.returncode == 0
     for flag in ("--raw-root", "--manifest", "--cache-root", "--split", "--limit", "--workers", "--threads",
-                 "--log-file", "--profile", "--paths"):  # fmt: skip
+                 "--log-file", "--verify", "--profile", "--paths"):  # fmt: skip
         assert flag in result.stdout
 
 

@@ -19,6 +19,16 @@ in the Cache are skipped and the tables are rebuilt over all of them. Progress, 
 (Series/s, Slices/s, MB/s) and failures are appended to `--log-file` and echoed to stderr.
 Prints the version directory and Series per status. Exits 1 when more than 1 % of Series fail
 (no tables are written; the log has the errors), 2 when there is no raw root or no manifest.
+
+After the pass, verify the finished Cache version against the Series tables (the profile's
+`tables`; no raw root or manifest needed):
+
+    python scripts/preprocess.py --verify [--cache-root DIR]
+
+Prints missing and extra Series, `ok` Series without an array, arrays whose shape or dtype
+disagrees with the index, and counts per status, exclusion reason and order key. Exits 1 when a
+Series of the tables is missing from the index, 2 when the version has no index (the pass has
+not finished) or the tables are absent.
 """
 
 import argparse
@@ -31,9 +41,10 @@ import pandas as pd
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.data import cache
 from rsna.data.raw import SPLIT_DIRS
+from rsna.data.tables import load_series_table
 from rsna.data.transform import TransformParams
 from rsna.preprocess.manifest import MANIFEST_FILE
-from rsna.preprocess.preprocessing_pass import PassAbortedError, head_commit, run_pass
+from rsna.preprocess.preprocessing_pass import PassAbortedError, head_commit, run_pass, verify_cache
 
 log = logging.getLogger("preprocess")
 LOG_FILE = Path("logs") / "preprocess.log"
@@ -56,11 +67,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--log-file", type=Path, default=None, help=f"appended to (default: <repo>/{LOG_FILE.as_posix()})"
     )
+    parser.add_argument(
+        "--verify", action="store_true", help="verify the Cache version against the Series tables; no pass"
+    )
     parser.add_argument("--profile", default=None, help="paths profile (default: $RSNA_ENV or windows)")
     parser.add_argument("--paths", type=Path, default=DEFAULT_PATHS_YAML, help="paths YAML (tests only)")
     args = parser.parse_args(argv)
 
     paths = load_paths(args.profile, args.paths)
+    cache_root = args.cache_root or paths.cache
+    if args.verify:
+        return _verify(cache.version_dir(cache_root, TransformParams()), paths.tables)
     _configure_logging(args.log_file or paths.repo / LOG_FILE)
     raw = args.raw_root or paths.raw
     manifest_path = args.manifest or paths.cache / MANIFEST_FILE
@@ -76,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run_pass(
             pd.read_parquet(manifest_path),
             raw,
-            args.cache_root or paths.cache,
+            cache_root,
             TransformParams(),
             git_commit=head_commit(paths.repo),
             split=args.split,
@@ -90,6 +107,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"wrote {result.directory}: {result.processed} processed, {result.skipped} skipped")
     print(cache.read_index(result.directory)["status"].value_counts().to_string())
     return 0
+
+
+def _verify(directory: Path, tables: Path) -> int:
+    try:
+        report = verify_cache(directory, load_series_table(tables))
+    except FileNotFoundError as error:
+        print(f"cannot verify {directory}: {error}", file=sys.stderr)
+        return 2
+    print(report.format())
+    return 0 if report.ok else 1
 
 
 def _configure_logging(log_file: Path) -> None:

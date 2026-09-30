@@ -22,6 +22,15 @@ Re-runnable: creates the env if absent, otherwise runs `conda env update` from `
 - `requirements.lock.txt`: `pip freeze` of the last successful install. Reproduce an exact env with
   `python -m pip install -r env\windows-prep\requirements.lock.txt` inside a fresh Python 3.12 env.
 
+## Same arrays as the Training Container
+
+numpy, OpenCV, pydicom and the pylibjpeg trio are pinned in `environment.yml` to the Training Container's versions (`env/docker/requirements.txt`; `tests/test_prep_env.py` checks both files), because the Cache built here must equal what the Submission computes. That is measured, not assumed: `raw-sample-hashes.tsv` holds one array hash per Series of the Raw Data sample, written in the Training Container by `scripts/hash_raw_sample.py --out`. After any change to this env, from the repo root:
+
+    conda activate D:\Vachuskuv_pruser\envs\rsna-prep
+    python scripts\hash_raw_sample.py --profile windows --check env\windows-prep\raw-sample-hashes.tsv
+
+It prints `25 Series identical ...` and exits 0, or lists each differing Series with both sides' library versions and exits 1. Any difference blocks the full Preprocessing Pass. A change to the transform or its parameters changes the hashes: rewrite the file in the container in the same commit.
+
 ## Activate
 
     conda activate D:\Vachuskuv_pruser\envs\rsna-prep

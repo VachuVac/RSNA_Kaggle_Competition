@@ -1,4 +1,4 @@
-# Frozen by create.ps1 -Lock on 2026-09-24. Loose specs: environment.yml.
+# Frozen by create.ps1 -Lock on 2026-09-24; numpy and opencv-python-headless edited by hand on 2026-09-30 until the Host Agent refreezes. Loose specs: environment.yml.
 attrs==26.1.0
 bleach==6.4.0
 certifi==2026.7.22
@@ -23,7 +23,8 @@ mdit-py-plugins==0.6.1
 mdurl==0.1.2
 nbformat==5.11.1
 nodeenv==1.10.0
-numpy==2.5.3
+numpy==2.0.2
+opencv-python-headless==4.13.0.92
 pandas==3.0.6
 pillow==12.3.0
 platformdirs==4.11.9

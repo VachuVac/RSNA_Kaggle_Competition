@@ -79,7 +79,7 @@ def write_params(directory: Path, params: TransformParams, git_commit: str | Non
             )
         return
     directory.mkdir(parents=True, exist_ok=True)
-    record = {"params": wanted, "git_commit": git_commit, "libraries": _library_versions()}
+    record = {"params": wanted, "git_commit": git_commit, "libraries": library_versions()}
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf8")
 
 
@@ -201,7 +201,8 @@ def _write_atomically(target: Path, write: Callable[[Path], object]) -> None:
     os.replace(tmp, target)
 
 
-def _library_versions() -> dict[str, str | None]:
+def library_versions() -> dict[str, str | None]:
+    """Installed versions of the libraries that decide a Cache array; `None` when one is absent."""
     versions: dict[str, str | None] = {"opencv": cv2.__version__}
     for name in LIBRARIES:
         try:

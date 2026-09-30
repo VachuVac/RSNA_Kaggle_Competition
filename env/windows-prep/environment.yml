@@ -10,13 +10,15 @@ dependencies:
   - pip:
       - kagglehub
       - kaggle
-      - pydicom
       # Pinned to env/docker/requirements.txt: the Prep Env, the Training Container and the
-      # Submission notebook must decode every Slice to the same array.
+      # Submission notebook must turn every Series into the same Cache array (decode, rescale,
+      # percentiles, resize). scripts/hash_raw_sample.py checks it.
+      - pydicom==3.0.2
       - pylibjpeg==2.1.0
       - pylibjpeg-libjpeg==2.4.0
       - pylibjpeg-openjpeg==2.6.0
-      - numpy
+      - numpy==2.0.2
+      - opencv-python-headless==4.13.0.92
       - pandas
       - pyarrow
       - pillow

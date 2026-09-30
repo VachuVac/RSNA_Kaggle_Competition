@@ -10,6 +10,7 @@ REQUIRED_PIP = {
     "kagglehub",
     "kaggle",
     "pydicom",
+    "opencv-python-headless",
     "pylibjpeg",
     "pylibjpeg-libjpeg",
     "pylibjpeg-openjpeg",
@@ -67,3 +68,45 @@ def test_lock_has_only_installable_pins():
     lines = (ENV_DIR / "requirements.lock.txt").read_text(encoding="utf8").splitlines()
     unpinned = [ln for ln in lines if ln and not ln.startswith("#") and "==" not in ln]
     assert not unpinned, f"Not installable outside this machine: {unpinned}"
+
+
+DOCKER_REQUIREMENTS = ENV_DIR.parent / "docker" / "requirements.txt"
+# What decides a Cache array: the Prep Env must build it with the Training Container's versions.
+TRANSFORM_LIBRARIES = {
+    "numpy",
+    "opencv-python-headless",
+    "pydicom",
+    "pylibjpeg",
+    "pylibjpeg-libjpeg",
+    "pylibjpeg-openjpeg",
+}
+
+
+def pins(specs):
+    return {normalize(s.split("==")[0]): s.split("==")[1].strip() for s in specs if "==" in s}
+
+
+def container_pins():
+    lines = DOCKER_REQUIREMENTS.read_text(encoding="utf8").splitlines()
+    return pins(ln for ln in lines if not ln.startswith("#"))
+
+
+def test_transform_libraries_pinned_to_the_training_container_versions():
+    pip_blocks = [d["pip"] for d in load_env()["dependencies"] if isinstance(d, dict)]
+    yml = pins(pip_blocks[0])
+    expected = {name: container_pins()[name] for name in TRANSFORM_LIBRARIES}
+    assert {name: yml.get(name) for name in TRANSFORM_LIBRARIES} == expected
+
+
+def test_lock_has_the_training_container_versions_of_the_transform_libraries():
+    lock = pins((ENV_DIR / "requirements.lock.txt").read_text(encoding="utf8").splitlines())
+    expected = {name: container_pins()[name] for name in TRANSFORM_LIBRARIES}
+    assert {name: lock.get(name) for name in TRANSFORM_LIBRARIES} == expected
+
+
+def test_container_pins_are_the_ones_the_spec_names():
+    assert {n: container_pins()[n] for n in ("numpy", "opencv-python-headless", "pydicom")} == {
+        "numpy": "2.0.2",
+        "opencv-python-headless": "4.13.0.92",
+        "pydicom": "3.0.2",
+    }

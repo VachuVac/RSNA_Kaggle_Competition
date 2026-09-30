@@ -19,10 +19,11 @@ CORONAL = [1, 0, 0, 0, 0, -1]  # normal (0, 1, 0): 90° from AXIAL
 def write_slice(
     make_dicom, path, pixels, position, *, orientation=AXIAL, spacing=(1.0, 1.0), instance=1, **tags
 ):
-    # position, orientation or instance None leaves that tag out; `tags` sets further elements.
+    # A geometry argument or instance of None leaves that tag out; `tags` sets more elements.
     geometry = {
         "ImagePositionPatient": None if position is None else list(position),
         "ImageOrientationPatient": orientation,
+        "PixelSpacing": None if spacing is None else list(spacing),
         "InstanceNumber": instance,
     }
     return make_dicom(
@@ -30,7 +31,6 @@ def write_slice(
         np.asarray(pixels, dtype=np.uint16),
         ExplicitVRLittleEndian,
         SOPInstanceUID=path.stem,
-        PixelSpacing=list(spacing),
         **{k: v for k, v in geometry.items() if v is not None},
         **tags,
     )
@@ -198,6 +198,67 @@ def test_a_slice_of_another_shape_is_resized_into_the_same_content(tmp_path, mak
     assert (record.rows, record.columns, record.n_kept) == (8, 8, 3)
     # 100 / 200 * 255 = 127.5 -> 128 over the whole square: the odd Slice is not lost or padded.
     np.testing.assert_array_equal(array[2], np.full((256, 256), 128))
+
+
+def test_a_kept_slice_of_another_shape_is_counted(tmp_path, make_dicom):
+    paths = [
+        write_slice(make_dicom, tmp_path / "1.1.dcm", uniform(100, (8, 8)), (0, 0, 1.0)),
+        write_slice(make_dicom, tmp_path / "1.2.dcm", uniform(300, (8, 8)), (0, 0, 2.0)),
+        write_slice(make_dicom, tmp_path / "1.3.dcm", uniform(200, (16, 8)), (0, 0, 3.0)),
+    ]
+
+    _, record = transform_series(paths, TransformParams())
+
+    assert record.kept_other_shape == 1
+
+
+def test_kept_slices_without_geometry_tags_are_counted_per_tag(tmp_path, make_dicom):
+    paths = [
+        write_slice(make_dicom, tmp_path / "1.1.dcm", uniform(100), (0, 0, 1.0), instance=1),
+        write_slice(make_dicom, tmp_path / "1.2.dcm", uniform(200), None, instance=2),
+        write_slice(make_dicom, tmp_path / "1.3.dcm", uniform(300), None, orientation=None, instance=3),
+        write_slice(make_dicom, tmp_path / "1.4.dcm", uniform(400), (0, 0, 4.0), spacing=None, instance=4),
+    ]
+
+    _, record = transform_series(paths, TransformParams())
+
+    assert record.n_kept == 4
+    assert (record.kept_without_position, record.kept_without_orientation, record.kept_without_spacing) == (
+        2,
+        1,
+        1,
+    )
+
+
+def test_excluded_slices_are_not_counted_as_odd_geometry(tmp_path, make_dicom):
+    paths = [
+        write_slice(make_dicom, tmp_path / "1.1.dcm", uniform(100), (0, 0, 1.0)),
+        write_slice(make_dicom, tmp_path / "1.2.dcm", uniform(300), (0, 0, 2.0)),
+        # Off-plane and of another shape: excluded, so not a kept Slice of another shape.
+        write_slice(
+            make_dicom, tmp_path / "1.3.dcm", uniform(200, (16, 8)), (0, 0, 3.0), orientation=CORONAL
+        ),
+    ]
+
+    _, record = transform_series(paths, TransformParams())
+
+    assert reasons(record) == [("1.3", "off_plane")]
+    assert record.kept_other_shape == 0
+
+
+def test_an_empty_series_counts_no_odd_geometry(tmp_path):
+    path = tmp_path / "1.1.dcm"
+    path.write_bytes(b"not DICOM")
+
+    _, record = transform_series([path], TransformParams())
+
+    assert record.status == "empty"
+    assert (
+        record.kept_other_shape,
+        record.kept_without_position,
+        record.kept_without_orientation,
+        record.kept_without_spacing,
+    ) == (0, 0, 0, 0)
 
 
 def test_per_slice_rescale_puts_slices_on_one_scale(tmp_path, make_dicom):

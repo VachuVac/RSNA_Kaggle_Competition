@@ -86,7 +86,10 @@ class SeriesRecord:
 
     `status` is `ok` when an array was produced, `empty` when no Slice was kept, `constant` when
     the clip bounds are equal. Counts are Slices: listed (paths given), decoded, kept (in the
-    array), excluded per reason. `order_key` names what ordered the kept Slices (`position`,
+    array), excluded per reason, and kept Slices with odd geometry: of another Rows/Columns
+    than the majority (resized like the others), without `ImagePositionPatient`, without
+    `ImageOrientationPatient`, without `PixelSpacing` (the majority spacing stands in).
+    `order_key` names what ordered the kept Slices (`position`,
     `instance_number`, `sop`; `none` for an empty Series); `sop_order` holds the kept
     SOPInstanceUIDs in array order. `rows`, `columns` and `pixel_spacing_row` /
     `pixel_spacing_column` (mm) are the majority of the kept Slices at native resolution;
@@ -103,6 +106,10 @@ class SeriesRecord:
     excluded_decode_error: int
     excluded_off_plane: int
     excluded_duplicate_position: int
+    kept_other_shape: int
+    kept_without_position: int
+    kept_without_orientation: int
+    kept_without_spacing: int
     order_key: str
     sop_order: tuple[str, ...]
     rows: int
@@ -175,11 +182,16 @@ def transform_series(
     if order_key == "position":
         kept = _drop_duplicate_positions(kept, normal, exclusions)
 
+    shape = _majority(s.pixels.shape for s in kept) if kept else None
     counts = {
         "n_listed": len(paths),
         "n_decoded": len(decoded),
         "n_kept": len(kept),
         **{f"excluded_{reason}": sum(e.reason == reason for e in exclusions) for reason in EXCLUSION_REASONS},
+        "kept_other_shape": sum(s.pixels.shape != shape for s in kept),
+        "kept_without_position": sum(s.position is None for s in kept),
+        "kept_without_orientation": sum(s.orientation is None for s in kept),
+        "kept_without_spacing": sum(s.spacing is None for s in kept),
         "sop_order": tuple(s.sop for s in kept),
         "exclusions": tuple(exclusions),
     }
@@ -201,7 +213,7 @@ def transform_series(
             **counts,
         )
 
-    rows, columns = _majority(s.pixels.shape for s in kept)
+    rows, columns = shape
     spacings = [s.spacing for s in kept if s.spacing is not None]
     if not spacings:
         raise ValueError("no kept Slice has PixelSpacing")

@@ -76,6 +76,21 @@ def test_pass_index_holds_the_series_records(tmp_path, make_dicom):
     assert index.loc["1.2", ["n_listed", "n_kept", "excluded_decode_error"]].tolist() == [3, 2, 1]
 
 
+def test_pass_index_carries_the_kept_slice_geometry_counts(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+
+    directory = run(manifest, tmp_path).directory
+
+    row = cache.read_index(directory).set_index("SeriesInstanceUID").loc["1.1"]
+    columns = [
+        "kept_other_shape",
+        "kept_without_position",
+        "kept_without_orientation",
+        "kept_without_spacing",
+    ]
+    assert row[columns].tolist() == [0, 0, 0, 0]
+
+
 def test_an_empty_series_is_indexed_without_an_array(tmp_path, make_dicom):
     manifest = write_raw_data(tmp_path / "raw", make_dicom)
 

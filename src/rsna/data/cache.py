@@ -4,13 +4,17 @@ A Cache version is one directory, `<cache>/<version>/`, named from the transform
 (docs/adr/0008), so Caches built with different parameters sit side by side. It holds
 `params.json` (the parameters, the git commit and the library versions that built it),
 `series/<SeriesInstanceUID>.npy` (one `(S, H, W)` uint8 array per Series, written under a
-temporary name and renamed, so an interrupted write never looks finished) and `index.parquet`
-(one row per Series). Training memory-maps the arrays (`read_array`); nothing else knows the
-layout. Torch-free: the Prep Env writes the Cache.
+temporary name and renamed, so an interrupted write never looks finished), `index.parquet`
+(one row per Series), `excluded.parquet` (one row per excluded Slice) and
+`records/<SeriesInstanceUID>.json` (one finished Series' index row and exclusions, written after
+its array, so a resumed Preprocessing Pass knows what is done and can rebuild both tables).
+Training memory-maps the arrays (`read_array`); nothing else knows the layout. Torch-free: the
+Prep Env writes the Cache.
 """
 
 import json
 import os
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from importlib import metadata
 from pathlib import Path
@@ -19,12 +23,16 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from rsna.data.transform import TransformParams
+from rsna.data.transform import SeriesRecord, TransformParams
 
 PARAMS_FILE = "params.json"
 INDEX_FILE = "index.parquet"
+EXCLUDED_FILE = "excluded.parquet"
+EXCLUDED_COLUMNS = ("SeriesInstanceUID", "SOPInstanceUID", "reason", "message")
 SERIES_DIR = "series"
+RECORDS_DIR = "records"
 ARRAY_SUFFIX = ".npy"
+RECORD_SUFFIX = ".json"
 TMP_SUFFIX = ".tmp"
 # Distributions whose versions decide the arrays' bytes (docs/adr/0008, cross-environment check).
 LIBRARIES = ("numpy", "pydicom", "pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg")
@@ -92,11 +100,12 @@ def write_array(directory: Path, series: str, array: np.ndarray) -> str:
     file at `array_path` is always whole. An existing array is replaced.
     """
     target = array_path(directory, series)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + TMP_SUFFIX)
-    with tmp.open("wb") as f:
-        np.save(f, array)
-    os.replace(tmp, target)
+
+    def save(tmp: Path) -> None:
+        with tmp.open("wb") as f:  # a handle: np.save would append .npy to the temporary name
+            np.save(f, array)
+
+    _write_atomically(target, save)
     return target.relative_to(directory).as_posix()
 
 
@@ -106,14 +115,90 @@ def read_array(directory: Path, series: str) -> np.ndarray:
 
 
 def write_index(directory: Path, index: pd.DataFrame) -> None:
-    """Write the Series index (one row per Series) as `directory/index.parquet`."""
-    directory.mkdir(parents=True, exist_ok=True)
-    index.to_parquet(directory / INDEX_FILE, index=False)
+    """Write the Series index (one row per Series) as `directory/index.parquet`, atomically."""
+    _write_atomically(directory / INDEX_FILE, lambda tmp: index.to_parquet(tmp, index=False))
 
 
 def read_index(directory: Path) -> pd.DataFrame:
     """The Series index written by `write_index`."""
     return pd.read_parquet(directory / INDEX_FILE)
+
+
+def write_exclusions(directory: Path, excluded: pd.DataFrame) -> None:
+    """Write the exclusions table (`EXCLUDED_COLUMNS`, one row per Slice) atomically."""
+    table = excluded.reindex(columns=list(EXCLUDED_COLUMNS))
+    _write_atomically(directory / EXCLUDED_FILE, lambda tmp: table.to_parquet(tmp, index=False))
+
+
+def read_exclusions(directory: Path) -> pd.DataFrame:
+    """The exclusions table written by `write_exclusions`: `EXCLUDED_COLUMNS`."""
+    return pd.read_parquet(directory / EXCLUDED_FILE)
+
+
+def remove_tables(directory: Path) -> None:
+    """Delete the index and exclusions table, so a Cache being added to holds no stale ones."""
+    for name in (INDEX_FILE, EXCLUDED_FILE):
+        (directory / name).unlink(missing_ok=True)
+
+
+def write_series(
+    directory: Path, ids: dict[str, str], array: np.ndarray | None, record: SeriesRecord
+) -> dict:
+    """Write one transformed Series: its array (if any), then its record; returns its index row.
+
+    `ids` holds `split`, `StudyInstanceUID`, `SeriesInstanceUID`. The record file
+    (`records/<SeriesInstanceUID>.json`: the index row and the Series' exclusions rows) is
+    written last and atomically, so its presence means the Series is finished
+    (`finished_series`) and a resumed pass can rebuild both tables (`read_series_records`).
+    The row holds `ids`, the `SeriesRecord` fields but `exclusions`, `array` (relative path or
+    `None`) and `error` (`None`).
+    """
+    series = ids["SeriesInstanceUID"]
+    relpath = None if array is None else write_array(directory, series, array)
+    fields = asdict(record)
+    exclusions = [
+        {
+            "SeriesInstanceUID": series,
+            "SOPInstanceUID": e["sop"],
+            "reason": e["reason"],
+            "message": e["message"],
+        }
+        for e in fields.pop("exclusions")
+    ]  # fmt: skip
+    row = {**ids, **fields, "sop_order": list(record.sop_order), "array": relpath, "error": None}
+    text = json.dumps({"row": row, "exclusions": exclusions})
+    _write_atomically(_record_path(directory, series), lambda tmp: tmp.write_text(text, encoding="utf8"))
+    return row
+
+
+def finished_series(directory: Path) -> set[str]:
+    """SeriesInstanceUIDs with a record in `directory`; temporary files are not finished Series."""
+    records = directory / RECORDS_DIR
+    if not records.is_dir():
+        return set()
+    return {p.name.removesuffix(RECORD_SUFFIX) for p in records.iterdir() if p.name.endswith(RECORD_SUFFIX)}
+
+
+def read_series_records(directory: Path, series: Iterable[str]) -> tuple[list[dict], list[dict]]:
+    """Index rows and exclusions rows (`EXCLUDED_COLUMNS`) of the finished `series`."""
+    rows, exclusions = [], []
+    for uid in series:
+        record = json.loads(_record_path(directory, uid).read_text(encoding="utf8"))
+        rows.append(record["row"])
+        exclusions.extend(record["exclusions"])
+    return rows, exclusions
+
+
+def _record_path(directory: Path, series: str) -> Path:
+    return directory / RECORDS_DIR / f"{series}{RECORD_SUFFIX}"
+
+
+def _write_atomically(target: Path, write: Callable[[Path], object]) -> None:
+    # A temporary name, then a rename: an interrupted write never leaves a file that looks whole.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + TMP_SUFFIX)
+    write(tmp)
+    os.replace(tmp, target)
 
 
 def _library_versions() -> dict[str, str | None]:

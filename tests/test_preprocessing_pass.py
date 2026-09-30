@@ -1,3 +1,4 @@
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -12,21 +13,23 @@ from rsna.data import cache
 from rsna.data.raw import slice_path
 from rsna.data.transform import TransformParams
 from rsna.preprocess.manifest import MANIFEST_FILE, build_manifest, write_manifest
-from rsna.preprocess.preprocessing_pass import run_pass
+from rsna.preprocess.preprocessing_pass import PassAbortedError, run_pass
 from rsna.preprocess.raw_sample import read_index, sample_dir
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "preprocess.py"
 # (split, Study, Series): Slice count
 SERIES = {("train", "1", "1.1"): 3, ("train", "1", "1.2"): 2, ("test", "9", "9.1"): 2}
+# (split, Study, Series, SOP) of Slices that are not DICOM: 1.2 loses one, 2.1 has none left.
+UNDECODABLE = [("train", "1", "1.2", "1.2.x"), ("train", "2", "2.1", "2.1.x")]
 VALUES = (100, 250, 300)  # stored value of every pixel of the z-th Slice
 
 
-def write_raw_data(raw, make_dicom):
-    for (split, study, series), n in SERIES.items():
+def write_raw_data(raw, make_dicom, series=SERIES, undecodable=UNDECODABLE):
+    for (split, study, uid), n in series.items():
         for z in range(n):
-            sop = f"{series}.{z}"
+            sop = f"{uid}.{z}"
             make_dicom(
-                slice_path(raw, split, study, series, sop),
+                slice_path(raw, split, study, uid, sop),
                 np.full((6, 8), VALUES[z]),
                 ExplicitVRLittleEndian,
                 SOPInstanceUID=sop,
@@ -35,13 +38,21 @@ def write_raw_data(raw, make_dicom):
                 PixelSpacing=[1.0, 1.0],
                 InstanceNumber=z + 1,
             )
+    for split, study, uid, sop in undecodable:
+        path = slice_path(raw, split, study, uid, sop)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not DICOM")
     return build_manifest(raw)
 
 
-def test_pass_writes_one_array_per_series(tmp_path, make_dicom):
+def run(manifest, tmp_path, cache_dir="cache", **kwargs):
+    return run_pass(manifest, tmp_path / "raw", tmp_path / cache_dir, TransformParams(), **kwargs)
+
+
+def test_pass_writes_one_array_per_series_that_keeps_slices(tmp_path, make_dicom):
     manifest = write_raw_data(tmp_path / "raw", make_dicom)
 
-    directory = run_pass(manifest, tmp_path / "raw", tmp_path / "cache", TransformParams())
+    directory = run(manifest, tmp_path).directory
 
     assert sorted(p.name for p in (directory / "series").iterdir()) == ["1.1.npy", "1.2.npy", "9.1.npy"]
 
@@ -49,7 +60,7 @@ def test_pass_writes_one_array_per_series(tmp_path, make_dicom):
 def test_pass_index_holds_the_series_records(tmp_path, make_dicom):
     manifest = write_raw_data(tmp_path / "raw", make_dicom)
 
-    directory = run_pass(manifest, tmp_path / "raw", tmp_path / "cache", TransformParams())
+    directory = run(manifest, tmp_path).directory
 
     index = cache.read_index(directory).set_index("SeriesInstanceUID")
     assert index.loc["9.1", ["split", "StudyInstanceUID", "status", "n_kept", "array"]].tolist() == [
@@ -62,12 +73,35 @@ def test_pass_index_holds_the_series_records(tmp_path, make_dicom):
     # Position along the normal (0, 0, 1) runs opposite to the SOP suffixes.
     assert list(index.loc["1.1", "sop_order"]) == ["1.1.2", "1.1.1", "1.1.0"]
     assert (index.loc["1.1", "content_height"], index.loc["1.1", "pad_top"]) == (192, 32)  # 6 / 8 * 256
+    assert index.loc["1.2", ["n_listed", "n_kept", "excluded_decode_error"]].tolist() == [3, 2, 1]
+
+
+def test_an_empty_series_is_indexed_without_an_array(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+
+    directory = run(manifest, tmp_path).directory
+
+    row = cache.read_index(directory).set_index("SeriesInstanceUID").loc["2.1"]
+    assert (row["status"], row["order_key"], row["array"]) == ("empty", "none", None)
+
+
+def test_excluded_slices_are_readable_through_the_cache(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+
+    directory = run(manifest, tmp_path).directory
+
+    excluded = cache.read_exclusions(directory).sort_values("SOPInstanceUID")
+    assert excluded[["SeriesInstanceUID", "SOPInstanceUID", "reason"]].to_numpy().tolist() == [
+        ["1.2", "1.2.x", "decode_error"],
+        ["2.1", "2.1.x", "decode_error"],
+    ]
+    assert excluded["message"].str.len().gt(0).all()
 
 
 def test_pass_arrays_read_back_memory_mapped(tmp_path, make_dicom):
     manifest = write_raw_data(tmp_path / "raw", make_dicom)
 
-    directory = run_pass(manifest, tmp_path / "raw", tmp_path / "cache", TransformParams())
+    directory = run(manifest, tmp_path).directory
 
     array = cache.read_array(directory, "1.1")
     assert isinstance(array, np.memmap)
@@ -79,7 +113,7 @@ def test_pass_arrays_read_back_memory_mapped(tmp_path, make_dicom):
 def test_pass_writes_the_version_directory_named_from_the_parameters(tmp_path, make_dicom):
     manifest = write_raw_data(tmp_path / "raw", make_dicom)
 
-    directory = run_pass(manifest, tmp_path / "raw", tmp_path / "cache", TransformParams(), git_commit="abc")
+    directory = run(manifest, tmp_path, git_commit="abc").directory
 
     assert directory == tmp_path / "cache" / "s256-mmpad-p005-995"
     assert cache.read_params(directory)["git_commit"] == "abc"
@@ -89,33 +123,173 @@ def test_pass_ignores_manifest_rows_outside_the_raw_data_layout(tmp_path, make_d
     manifest = write_raw_data(tmp_path / "raw", make_dicom)
     reference = manifest.iloc[:1].assign(split="reference", SeriesInstanceUID="r", relpath="reference/x.dcm")
 
-    directory = run_pass(
-        pd.concat([manifest, reference]), tmp_path / "raw", tmp_path / "cache", TransformParams()
+    directory = run(pd.concat([manifest, reference]), tmp_path).directory
+
+    assert sorted(cache.read_index(directory)["SeriesInstanceUID"]) == ["1.1", "1.2", "2.1", "9.1"]
+
+
+def test_second_run_writes_nothing_new_and_yields_the_same_index(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+    first_index = cache.read_index(run(manifest, tmp_path, workers=2).directory)
+
+    result = run(manifest, tmp_path, workers=2)
+
+    assert (result.processed, result.skipped) == (0, 4)
+    index = cache.read_index(result.directory)
+    assert index["SeriesInstanceUID"].tolist() == ["9.1", "1.1", "1.2", "2.1"]
+    pd.testing.assert_frame_equal(index, first_index)
+
+
+def test_interrupted_then_resumed_run_gives_the_complete_tables(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+    uninterrupted = run(manifest, tmp_path, cache_dir="whole").directory
+
+    run(manifest, tmp_path, limit=1)
+    resumed = run(manifest, tmp_path, workers=2)
+
+    assert resumed.skipped == 1
+    assert cache.read_index(resumed.directory)["SeriesInstanceUID"].tolist() == ["9.1", "1.1", "1.2", "2.1"]
+    assert cache.read_exclusions(resumed.directory)["SOPInstanceUID"].tolist() == ["1.2.x", "2.1.x"]
+    pd.testing.assert_frame_equal(cache.read_index(resumed.directory), cache.read_index(uninterrupted))
+    pd.testing.assert_frame_equal(
+        cache.read_exclusions(resumed.directory), cache.read_exclusions(uninterrupted)
     )
 
-    assert sorted(cache.read_index(directory)["SeriesInstanceUID"]) == ["1.1", "1.2", "9.1"]
+
+def test_leftover_temporary_files_are_not_finished_series(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+    directory = cache.version_dir(tmp_path / "cache", TransformParams())
+    for leftover in (directory / "series" / "1.1.npy.tmp", directory / "records" / "1.1.json.tmp"):
+        leftover.parent.mkdir(parents=True, exist_ok=True)
+        leftover.write_bytes(b"truncated")
+
+    result = run(manifest, tmp_path)
+
+    assert result.processed == 4
+    assert cache.read_array(directory, "1.1").shape == (3, 256, 256)
 
 
-def test_limit_processes_only_the_first_series(tmp_path, make_dicom):
+def test_more_than_one_percent_failing_series_aborts_without_tables(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+    slice_path(tmp_path / "raw", "train", "1", "1.1", "1.1.0").unlink()  # unreachable, not undecodable
+
+    with pytest.raises(PassAbortedError, match="1 of 4"):
+        run(manifest, tmp_path)
+
+    directory = cache.version_dir(tmp_path / "cache", TransformParams())
+    assert not (directory / cache.INDEX_FILE).exists()
+    assert not (directory / cache.EXCLUDED_FILE).exists()
+
+
+def test_a_systemic_failure_stops_the_run_before_the_remaining_series(tmp_path, make_dicom):
+    series = {("train", "1", f"1.{n}"): 2 for n in range(100, 200)}
+    manifest = write_raw_data(tmp_path / "raw", make_dicom, series=series, undecodable=[])
+    for n in (100, 101):  # the first two in identifier order; two of 100 is over 1 %
+        slice_path(tmp_path / "raw", "train", "1", f"1.{n}", f"1.{n}.0").unlink()
+
+    with pytest.raises(PassAbortedError):
+        run(manifest, tmp_path)
+
+    assert cache.finished_series(cache.version_dir(tmp_path / "cache", TransformParams())) == set()
+
+
+def test_at_most_one_percent_failing_series_completes_with_them_failed(tmp_path, make_dicom):
+    series = {("train", "1", f"1.{n}"): 2 for n in range(100)}
+    manifest = write_raw_data(tmp_path / "raw", make_dicom, series=series, undecodable=[])
+    slice_path(tmp_path / "raw", "train", "1", "1.7", "1.7.0").unlink()
+
+    result = run(manifest, tmp_path, workers=2)
+
+    index = cache.read_index(result.directory)
+    assert result.failed == 1
+    assert index.loc[index["status"] == "failed", "SeriesInstanceUID"].tolist() == ["1.7"]
+    assert index["status"].value_counts().to_dict() == {"ok": 99, "failed": 1}
+
+
+def test_a_failed_series_is_retried_by_the_next_run(tmp_path, make_dicom):
+    series = {("train", "1", f"1.{n}"): 2 for n in range(100)}
+    manifest = write_raw_data(tmp_path / "raw", make_dicom, series=series, undecodable=[])
+    missing = slice_path(tmp_path / "raw", "train", "1", "1.7", "1.7.0")
+    moved = missing.rename(tmp_path / "moved.dcm")
+    run(manifest, tmp_path)
+    moved.rename(missing)
+
+    result = run(manifest, tmp_path)
+
+    assert (result.processed, result.failed) == (1, 0)
+    assert set(cache.read_index(result.directory)["status"]) == {"ok"}
+
+
+def test_series_recorded_from_another_manifest_stay_out_of_the_index(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+    run(manifest, tmp_path)
+
+    result = run(manifest[manifest["split"] == "train"], tmp_path)
+
+    assert cache.read_index(result.directory)["SeriesInstanceUID"].tolist() == ["1.1", "1.2", "2.1"]
+
+
+def test_limit_processes_exactly_n_series(tmp_path, make_dicom):
     manifest = write_raw_data(tmp_path / "raw", make_dicom)
 
-    directory = run_pass(manifest, tmp_path / "raw", tmp_path / "cache", TransformParams(), limit=2)
+    result = run(manifest, tmp_path, limit=2)
 
-    assert cache.read_index(directory)["SeriesInstanceUID"].tolist() == ["9.1", "1.1"]
+    assert result.processed == 2
+    assert cache.read_index(result.directory)["SeriesInstanceUID"].tolist() == ["9.1", "1.1"]
 
 
-def test_script_runs_the_pass_from_the_profile(tmp_path, make_dicom, synthetic_paths_yaml):
+def test_limit_counts_only_series_not_yet_in_the_cache(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+    run(manifest, tmp_path, limit=2)
+
+    result = run(manifest, tmp_path, limit=1)
+
+    assert cache.read_index(result.directory)["SeriesInstanceUID"].tolist() == ["9.1", "1.1", "1.2"]
+
+
+def test_split_filter_processes_only_that_split(tmp_path, make_dicom):
+    manifest = write_raw_data(tmp_path / "raw", make_dicom)
+
+    result = run(manifest, tmp_path, split="test")
+
+    assert cache.read_index(result.directory)["SeriesInstanceUID"].tolist() == ["9.1"]
+
+
+def script(*args):
+    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, check=False)
+
+
+def test_script_runs_the_pass_from_the_profile_and_logs_to_a_file(tmp_path, make_dicom, synthetic_paths_yaml):
     write_manifest(write_raw_data(tmp_path / "raw", make_dicom), tmp_path / "cache" / MANIFEST_FILE)
+    log_file = tmp_path / "logs" / "preprocess.log"
 
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--profile", "synthetic", "--paths", str(synthetic_paths_yaml)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = script(
+        "--profile", "synthetic", "--paths", str(synthetic_paths_yaml), "--workers", "2",
+        "--log-file", str(log_file),
+    )  # fmt: skip
 
     assert result.returncode == 0, result.stderr
-    assert len(cache.read_index(tmp_path / "cache" / "s256-mmpad-p005-995")) == 3
+    assert len(cache.read_index(tmp_path / "cache" / "s256-mmpad-p005-995")) == 4
+    assert log_file.stat().st_size > 0
+
+
+def test_script_exits_non_zero_when_the_pass_aborts(tmp_path, make_dicom, synthetic_paths_yaml):
+    write_manifest(write_raw_data(tmp_path / "raw", make_dicom), tmp_path / "cache" / MANIFEST_FILE)
+    slice_path(tmp_path / "raw", "train", "1", "1.1", "1.1.0").unlink()
+
+    result = script("--profile", "synthetic", "--paths", str(synthetic_paths_yaml), "--workers", "1")
+
+    assert result.returncode == 1
+    assert not (tmp_path / "cache" / "s256-mmpad-p005-995" / cache.INDEX_FILE).exists()
+
+
+def test_script_help_documents_every_flag():
+    result = script("--help")
+
+    assert result.returncode == 0
+    for flag in ("--raw-root", "--manifest", "--cache-root", "--split", "--limit", "--workers", "--threads",
+                 "--log-file", "--profile", "--paths"):  # fmt: skip
+        assert flag in result.stdout
 
 
 @pytest.mark.slow
@@ -124,10 +298,19 @@ def test_pass_over_the_raw_data_sample_keeps_every_series(tmp_path):
     if not sample.is_dir():
         pytest.skip(f"no Raw Data sample at {sample}")
 
-    directory = run_pass(read_index(sample), sample, tmp_path / "cache", TransformParams())
+    result = run_pass(read_index(sample), sample, tmp_path / "cache", TransformParams(), workers=2, threads=4)
 
-    index = cache.read_index(directory)
+    index = cache.read_index(result.directory)
+    # Shown with --log-cli-level=INFO: the sample's odd-case counts.
+    logging.getLogger(__name__).info(
+        "statuses %s; order keys %s; excluded %s",
+        index["status"].value_counts().to_dict(),
+        index["order_key"].value_counts().to_dict(),
+        cache.read_exclusions(result.directory)["reason"].value_counts().to_dict(),
+    )
     assert len(index) > 0
-    assert set(index["status"]) == {"ok"}
-    for series, n_kept in zip(index["SeriesInstanceUID"], index["n_kept"], strict=True):
-        assert cache.read_array(directory, series).shape == (n_kept, 256, 256)
+    assert result.failed == 0
+    ok = index[index["status"] == "ok"]
+    assert len(ok) > 0
+    for series, n_kept in zip(ok["SeriesInstanceUID"], ok["n_kept"], strict=True):
+        assert cache.read_array(result.directory, series).shape == (n_kept, 256, 256)

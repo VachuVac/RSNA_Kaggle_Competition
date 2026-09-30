@@ -1,19 +1,24 @@
 """Run the Preprocessing Pass: every Series of the manifest through the transform into the Cache.
 
-Host Agent, Prep Env, for the full Raw Data:
+Host Agent, Prep Env, for the full Raw Data (pilot first, to choose --workers and --threads):
 
-    python scripts/preprocess.py [--limit N]
+    python scripts/preprocess.py --limit 50 --workers 8 --threads 4
+    python scripts/preprocess.py --workers 8 --threads 4
 
 Container Agent, against the Raw Data sample (its index doubles as a manifest):
 
     python scripts/preprocess.py --profile container --raw-root cache/raw-sample \
-        --manifest cache/raw-sample/index.parquet --cache-root /tmp/cache
+        --manifest cache/raw-sample/index.parquet --cache-root /tmp/cache --workers 2
 
 Slice paths come from `--manifest` (default `<cache>/manifest.parquet`) under `--raw-root`
 (default the profile's `raw`); nothing is enumerated. Writes `<cache-root>/<version>/` with
-`params.json`, `series/<SeriesInstanceUID>.npy` and `index.parquet`, the version named from the
-transform parameters (docs/adr/0008). Prints the version directory and Series per status.
-Exits 2 when there is no raw root or no manifest.
+`params.json`, `series/<SeriesInstanceUID>.npy`, `records/`, `index.parquet` and
+`excluded.parquet`, the version named from the transform parameters (docs/adr/0008).
+Resumable: rerun the same command after an interruption, from the same commit; Series already
+in the Cache are skipped and the tables are rebuilt over all of them. Progress, throughput
+(Series/s, Slices/s, MB/s) and failures are appended to `--log-file` and echoed to stderr.
+Prints the version directory and Series per status. Exits 1 when more than 1 % of Series fail
+(no tables are written; the log has the errors), 2 when there is no raw root or no manifest.
 """
 
 import argparse
@@ -25,9 +30,13 @@ import pandas as pd
 
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.data import cache
+from rsna.data.raw import SPLIT_DIRS
 from rsna.data.transform import TransformParams
 from rsna.preprocess.manifest import MANIFEST_FILE
-from rsna.preprocess.preprocessing_pass import head_commit, run_pass
+from rsna.preprocess.preprocessing_pass import PassAbortedError, head_commit, run_pass
+
+log = logging.getLogger("preprocess")
+LOG_FILE = Path("logs") / "preprocess.log"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,13 +47,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--raw-root", type=Path, default=None, help="Raw Data root (default: profile raw)")
     parser.add_argument("--manifest", type=Path, default=None, help="default: <cache>/manifest.parquet")
     parser.add_argument("--cache-root", type=Path, default=None, help="default: the profile's cache")
-    parser.add_argument("--limit", type=int, default=None, help="process only the first N Series")
+    parser.add_argument("--split", choices=sorted(SPLIT_DIRS), default=None, help="process one split only")
+    parser.add_argument(
+        "--limit", type=int, default=None, help="process only the first N Series not yet in the Cache"
+    )
+    parser.add_argument("--workers", type=int, default=8, help="worker processes, 1 = in this process")
+    parser.add_argument("--threads", type=int, default=4, help="Slice-reading threads per worker")
+    parser.add_argument(
+        "--log-file", type=Path, default=None, help=f"appended to (default: <repo>/{LOG_FILE.as_posix()})"
+    )
     parser.add_argument("--profile", default=None, help="paths profile (default: $RSNA_ENV or windows)")
     parser.add_argument("--paths", type=Path, default=DEFAULT_PATHS_YAML, help="paths YAML (tests only)")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     paths = load_paths(args.profile, args.paths)
+    _configure_logging(args.log_file or paths.repo / LOG_FILE)
     raw = args.raw_root or paths.raw
     manifest_path = args.manifest or paths.cache / MANIFEST_FILE
     if raw is None:
@@ -54,17 +71,34 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{manifest_path} is missing; run scripts/build_manifest.py first", file=sys.stderr)
         return 2
 
-    directory = run_pass(
-        pd.read_parquet(manifest_path),
-        raw,
-        args.cache_root or paths.cache,
-        TransformParams(),
-        git_commit=head_commit(paths.repo),
-        limit=args.limit,
-    )
-    print(f"wrote {directory}")
-    print(cache.read_index(directory)["status"].value_counts().to_string())
+    log.info("preprocess.py %s", " ".join(sys.argv[1:] if argv is None else argv))
+    try:
+        result = run_pass(
+            pd.read_parquet(manifest_path),
+            raw,
+            args.cache_root or paths.cache,
+            TransformParams(),
+            git_commit=head_commit(paths.repo),
+            split=args.split,
+            limit=args.limit,
+            workers=args.workers,
+            threads=args.threads,
+        )
+    except PassAbortedError as error:
+        log.error("aborted: %s", error)
+        return 1
+    print(f"wrote {result.directory}: {result.processed} processed, {result.skipped} skipped")
+    print(cache.read_index(result.directory)["status"].value_counts().to_string())
     return 0
+
+
+def _configure_logging(log_file: Path) -> None:
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[logging.FileHandler(log_file, encoding="utf8"), logging.StreamHandler()],
+    )
 
 
 if __name__ == "__main__":

@@ -264,6 +264,22 @@ def test_missing_position_and_instance_number_fall_back_to_sop(tmp_path, make_di
     assert record.sop_order == ("1.1", "1.2", "1.3")
 
 
+def test_reading_with_threads_gives_the_same_slices_in_the_same_order(tmp_path, make_dicom):
+    paths = [
+        write_slice(make_dicom, tmp_path / "1.3.dcm", uniform(300), (0, 0, 3.0)),
+        tmp_path / "1.9.dcm",
+        write_slice(make_dicom, tmp_path / "1.1.dcm", uniform(100), (0, 0, 1.0)),
+        write_slice(make_dicom, tmp_path / "1.2.dcm", uniform(250), (0, 0, 2.0)),
+    ]
+    paths[1].write_bytes(b"not a DICOM file")
+
+    array, record = transform_series(paths, TransformParams(), threads=3)
+
+    assert record.sop_order == ("1.1", "1.2", "1.3")
+    assert reasons(record) == [("1.9", "decode_error")]
+    assert [int(array[i, 128, 128]) for i in range(3)] == [0, 191, 255]
+
+
 def test_an_unreadable_slice_is_excluded_and_no_blank_slice_appears(tmp_path, make_dicom):
     paths = [
         write_slice(make_dicom, tmp_path / "1.1.dcm", uniform(100), (0, 0, 1.0)),

@@ -3,14 +3,23 @@
 Orchestration only. Slice paths come from the manifest and are composed with
 `rsna.data.raw.slice_path` under any raw root (`Z:` in the Prep Env, the Raw Data sample in the
 Training Container), so the Raw Data is never enumerated (CLAUDE.md hard rule 2). Each Series
-goes through `rsna.data.transform.transform_series` (docs/adr/0008) and its array and the Series
-index are written through `rsna.data.cache`, into the version directory named from the
-parameters. Single process for now; the entry point is `scripts/preprocess.py`.
+goes through `rsna.data.transform.transform_series` (docs/adr/0008) in a spawn-safe process
+pool, each worker reading its Slices with a few threads (the share is latency-bound) and OpenCV
+held to one thread. A worker writes the Series' array and then its record through
+`rsna.data.cache`, so the pass resumes: a Series with a record is skipped, and the index and
+exclusions table are assembled from all records at the end. A Series whose transform raises is
+`failed`, gets no record (the next run retries it) and aborts the run when more than
+`MAX_FAILED_FRACTION` of the index would be failed. The entry point is `scripts/preprocess.py`.
 """
 
 import logging
+import multiprocessing
 import subprocess
-from dataclasses import asdict
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -22,6 +31,47 @@ from rsna.preprocess.manifest import SERIES_KEY
 
 log = logging.getLogger(__name__)
 
+# Above this share of failed Series the failure is systemic (a bug, a dropped share), not the data.
+MAX_FAILED_FRACTION = 0.01
+PROGRESS_EVERY_S = 30.0
+
+
+class PassAbortedError(RuntimeError):
+    """Too many Series failed; the run wrote no index and no exclusions table."""
+
+
+@dataclass(frozen=True)
+class PassResult:
+    """What one run did: the Cache version `directory` and Series counts of this run.
+
+    `processed` went through the transform (including `failed`), `skipped` already had a
+    record, `failed` raised.
+    """
+
+    directory: Path
+    processed: int
+    skipped: int
+    failed: int
+
+
+@dataclass(frozen=True)
+class _Task:
+    directory: Path
+    params: TransformParams
+    threads: int
+    split: str
+    study: str
+    series: str
+    paths: tuple[Path, ...]
+    n_bytes: int
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    task: _Task
+    row: dict
+    failed: bool
+
 
 def run_pass(
     manifest: pd.DataFrame,
@@ -30,38 +80,163 @@ def run_pass(
     params: TransformParams,
     *,
     git_commit: str | None = None,
+    split: str | None = None,
     limit: int | None = None,
-) -> Path:
-    """Transform every Series of `manifest` and write its Cache version; returns the version dir.
+    workers: int = 1,
+    threads: int = 1,
+) -> PassResult:
+    """Transform the Series of `manifest` not yet in the Cache version and write its tables.
 
     `manifest` needs the `SERIES_KEY` and `SOPInstanceUID` columns (the manifest, or the Raw
-    Data sample's index); rows whose split is not a Raw Data split (the sample's `reference/`
-    files) are ignored. Slices are read from under `raw`. Writes `params.json` (with
-    `git_commit`), one array per Series and `index.parquet` into
-    `cache.version_dir(cache_root, params)`. `limit` processes only the first `limit` Series in
-    identifier order.
+    Data sample's index) and, for the MB/s log, `size_bytes`; rows whose split is not a Raw
+    Data split (the sample's `reference/` files) are ignored. Slices are read from under `raw`.
+    Writes into `cache.version_dir(cache_root, params)`: `params.json` (with `git_commit`), then
+    per Series its array (none for `empty` / `constant`) and record, and at the end the index
+    and exclusions table over every Series of `manifest` recorded in that version, plus this
+    run's `failed` ones. `split` keeps one split; `limit` processes only the first `limit`
+    Series (identifier order) not yet recorded. `workers` > 1 runs Series in that many spawned
+    processes, 1 runs them in this process; each reads a Series' Slices with `threads` threads.
+    OpenCV is held to one thread per process. Progress and throughput go to this module's
+    logger.
 
     Raises:
-        ValueError: the version directory was built with other parameters.
+        ValueError: the version directory was built with other parameters or another commit.
+        PassAbortedError: more than `MAX_FAILED_FRACTION` of the index would be `failed` (raised as
+            soon as that is certain, queued Series dropped); the index and exclusions table are
+            then absent.
     """
     directory = cache.version_dir(cache_root, params)
     cache.write_params(directory, params, git_commit)
+    cache.remove_tables(directory)
     slices = manifest[manifest["split"].isin(SPLIT_DIRS)]
-    groups = list(slices.groupby(SERIES_KEY, sort=True)["SOPInstanceUID"])[:limit]
+    # Only records of Series in this manifest: a Raw Data sample run into the same Cache root
+    # must not leak into the full run's index.
+    listed = set(slices["SeriesInstanceUID"])
+    recorded = cache.finished_series(directory) & listed
+    selection = slices[slices["split"] == split] if split else slices
+    pending = [t for t in _tasks(selection, raw, directory, params, threads) if t.series not in recorded]
+    skipped = selection["SeriesInstanceUID"].nunique() - len(pending)
+    tasks = pending[:limit]
+    log.info(
+        "%s: %d Series to process, %d of the selection already in the Cache; %d workers x %d threads",
+        directory, len(tasks), skipped, workers, threads,
+    )  # fmt: skip
 
-    rows = []
-    for n, ((split, study, series), sops) in enumerate(groups, start=1):
-        paths = [slice_path(raw, split, study, series, sop) for sop in sops]
-        array, record = transform_series(paths, params)
-        relpath = cache.write_array(directory, series, array)
-        ids = {"split": split, "StudyInstanceUID": study, "SeriesInstanceUID": series}
-        rows.append({**ids, **asdict(record), "array": relpath})
-        log.info("%d/%d %s/%s/%s: %d Slices", n, len(groups), split, study, series, record.n_kept)
-
-    index = pd.DataFrame(rows)
-    index["sop_order"] = index["sop_order"].map(list)
+    # The index can hold at most every recorded Series plus every task, so failures beyond this
+    # share of that already guarantee the abort: stop at once instead of failing the rest (a
+    # dropped share fails every remaining Series).
+    max_failed = MAX_FAILED_FRACTION * (len(recorded) + len(tasks))
+    failed_rows = [o.row for o in _run(tasks, workers, max_failed) if o.failed]
+    rows, exclusions = cache.read_series_records(directory, sorted(cache.finished_series(directory) & listed))
+    index = _index(rows + failed_rows)
+    n_failed = len(failed_rows)
+    if n_failed > MAX_FAILED_FRACTION * len(index):
+        raise PassAbortedError(_abort_message(n_failed, len(index), directory))
     cache.write_index(directory, index)
-    return directory
+    excluded = pd.DataFrame(exclusions, columns=list(cache.EXCLUDED_COLUMNS))
+    cache.write_exclusions(directory, excluded.sort_values(["SeriesInstanceUID", "SOPInstanceUID"]))
+    return PassResult(directory, processed=len(tasks), skipped=skipped, failed=n_failed)
+
+
+def _abort_message(n_failed: int, n_series: int, directory: Path) -> str:
+    return (
+        f"{n_failed} of {n_series} Series failed (limit {MAX_FAILED_FRACTION:.0%}); "
+        f"no index written to {directory}; see the log for the errors"
+    )
+
+
+def _tasks(
+    slices: pd.DataFrame, raw: Path, directory: Path, params: TransformParams, threads: int
+) -> Iterator[_Task]:
+    sizes = slices["size_bytes"] if "size_bytes" in slices else pd.Series(0, index=slices.index)
+    for (split, study, series), group in slices.assign(size_bytes=sizes).groupby(SERIES_KEY, sort=True):
+        paths = tuple(slice_path(raw, split, study, series, sop) for sop in group["SOPInstanceUID"])
+        yield _Task(directory, params, threads, split, study, series, paths, int(group["size_bytes"].sum()))
+
+
+def _run(tasks: list[_Task], workers: int, max_failed: float) -> Iterator[_Outcome]:
+    progress = _Progress(len(tasks))
+    if workers > 1 and tasks:
+        # spawn: the only start method on Windows (the Prep Env), so Linux runs test the same path.
+        context = multiprocessing.get_context("spawn")
+        pool = ProcessPoolExecutor(workers, mp_context=context, initializer=_one_opencv_thread)
+        try:
+            futures = {pool.submit(_process, task): task for task in tasks}
+            for future in as_completed(futures):
+                yield progress.count(_outcome(futures[future], future.result), max_failed)
+        finally:
+            # On an interruption or an abort, drop the queued Series instead of finishing them.
+            pool.shutdown(wait=True, cancel_futures=True)
+    else:
+        _one_opencv_thread()
+        for task in tasks:
+            yield progress.count(_outcome(task, partial(_process, task)), max_failed)
+    progress.log()
+
+
+def _one_opencv_thread() -> None:
+    import cv2
+
+    cv2.setNumThreads(1)  # parallelism comes from the worker processes (spec: Pass module)
+
+
+def _process(task: _Task) -> dict:
+    """Transform one Series and write it into the Cache; returns its index row."""
+    array, record = transform_series(task.paths, task.params, threads=task.threads)
+    return cache.write_series(task.directory, _ids(task), array, record)
+
+
+def _outcome(task: _Task, deferred_process: Callable[[], dict]) -> _Outcome:
+    try:
+        return _Outcome(task, deferred_process(), failed=False)
+    # Any error fails this Series only; MAX_FAILED_FRACTION turns a systemic one into an abort.
+    except Exception as error:
+        log.exception("failed %s/%s/%s", task.split, task.study, task.series)
+        row = {**_ids(task), "status": "failed", "n_listed": len(task.paths), "error": repr(error)}
+        return _Outcome(task, row, failed=True)
+
+
+def _ids(task: _Task) -> dict[str, str]:
+    return {"split": task.split, "StudyInstanceUID": task.study, "SeriesInstanceUID": task.series}
+
+
+def _index(rows: list[dict]) -> pd.DataFrame:
+    if not rows:
+        return pd.DataFrame(columns=[*SERIES_KEY, "status"])
+    return pd.DataFrame(rows).sort_values(SERIES_KEY, kind="stable").reset_index(drop=True)
+
+
+class _Progress:
+    """Logs done/total, Series/s, Slices/s and MB/s every `PROGRESS_EVERY_S` and at the end."""
+
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.done = self.failed = self.slices = self.bytes = 0
+        self.start = self.last = time.monotonic()
+
+    def count(self, outcome: _Outcome, max_failed: float) -> _Outcome:
+        """Count `outcome`; raises `PassAbortedError` once more than `max_failed` Series failed."""
+        self.done += 1
+        self.failed += outcome.failed
+        if self.failed > max_failed:
+            self.log()
+            raise PassAbortedError(f"{self.failed} of {self.total} Series of this run failed, stopped early")
+        self.slices += len(outcome.task.paths)
+        self.bytes += outcome.task.n_bytes
+        if time.monotonic() - self.last >= PROGRESS_EVERY_S:
+            self.log()
+        return outcome
+
+    def log(self) -> None:
+        self.last = time.monotonic()
+        elapsed = max(self.last - self.start, 1e-9)
+        rate = self.done / elapsed
+        eta = (self.total - self.done) / rate if rate else float("nan")
+        log.info(
+            "%d/%d Series (%d failed) in %.0f s: %.2f Series/s, %.1f Slices/s, %.1f MB/s; ETA %.0f min",
+            self.done, self.total, self.failed, elapsed, rate, self.slices / elapsed,
+            self.bytes / elapsed / 1e6, eta / 60,
+        )  # fmt: skip
 
 
 def head_commit(repo: Path) -> str | None:

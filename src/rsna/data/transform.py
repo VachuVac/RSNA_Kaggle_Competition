@@ -14,6 +14,7 @@ zero-padded to a square. The parameter object fixes every choice and names the C
 import logging
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -130,7 +131,7 @@ class _Slice:
 
 
 def transform_series(
-    paths: Sequence[Path], params: TransformParams
+    paths: Sequence[Path], params: TransformParams, *, threads: int = 1
 ) -> tuple[np.ndarray | None, SeriesRecord]:
     """Turn the Slices of one Series into a Cache array and its record.
 
@@ -148,7 +149,8 @@ def transform_series(
     and the `SeriesRecord`. Intensities are clipped at the Series' `p_low` / `p_high`
     percentiles over all kept Slices at native resolution and scaled to 0-255; rounding to uint8
     happens once, after resizing. The array is `None` when no Slice is kept (status `empty`) or
-    the bounds are equal (status `constant`).
+    the bounds are equal (status `constant`). `threads` > 1 reads the Slices concurrently; the
+    result does not depend on it.
 
     Raises:
         ValueError: no paths, or no kept Slice has `PixelSpacing`.
@@ -157,20 +159,14 @@ def transform_series(
     """
     if not paths:
         raise ValueError("a Series needs at least one Slice")
-    exclusions: list[Exclusion] = []
-    decoded = []
-    for path in paths:
-        # Only the read and decode are guarded: a failure after them is a bug, and must fail the
-        # Series rather than hide as `decode_error` (docs/adr/0008).
-        try:
-            header = read_header(path)
-            stored = decode_slice(header)
-        except DECODE_ERRORS as error:
-            message = f"{type(error).__name__}: {error}"
-            log.warning("decode_error %s: %s", path, message)
-            exclusions.append(Exclusion(path.stem, "decode_error", message))
-            continue
-        decoded.append(_slice(path, header, stored))
+    if threads > 1:
+        # The share is latency-bound; concurrent reads keep it busy. map keeps the paths' order.
+        with ThreadPoolExecutor(threads) as pool:
+            read = list(pool.map(_read, paths))
+    else:
+        read = [_read(path) for path in paths]
+    exclusions = [r for r in read if isinstance(r, Exclusion)]
+    decoded = [r for r in read if isinstance(r, _Slice)]
 
     normal = _majority_normal(decoded)
     kept = _drop_off_plane(decoded, normal, params, exclusions)
@@ -243,6 +239,19 @@ def transform_series(
         scaled = np.clip((resized - low) * (255.0 / (high - low)), 0.0, 255.0)
         array[i, pad_top : pad_top + content_height, pad_left : pad_left + content_width] = np.rint(scaled)
     return array, record
+
+
+def _read(path: Path) -> _Slice | Exclusion:
+    # Only the read and decode are guarded: a failure after them is a bug, and must fail the
+    # Series rather than hide as `decode_error` (docs/adr/0008).
+    try:
+        header = read_header(path)
+        stored = decode_slice(header)
+    except DECODE_ERRORS as error:
+        message = f"{type(error).__name__}: {error}"
+        log.warning("decode_error %s: %s", path, message)
+        return Exclusion(path.stem, "decode_error", message)
+    return _slice(path, header, stored)
 
 
 def _slice(path: Path, header: Dataset, stored: np.ndarray) -> _Slice:

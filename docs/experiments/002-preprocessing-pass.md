@@ -139,10 +139,19 @@ The two `decode_error` Slices both hold exactly half the pixel bytes their heade
 - `train_series/…34685905030370793639196564723935583035/…39396636671446532796538574315802928348/…41947538458330624797291612781685746320.dcm`: 409 600 of 819 200 bytes.
 - `train_series/…37833587429731221455928642963031995680/…31160785238781353848727311763596115703/…66460523372602171398246641420761543626.dcm`: 173 056 of 346 112 bytes.
 
-Exactly half twice suggests 8-bit pixel data under a 16-bit header rather than truncation
-(unverified). Their Series kept every other Slice. Not worth a rerun for 2 Slices; recorded as a
-follow-up in case the hidden test set holds the same defect, where the Submission would lose
-those Slices too.
+Cause (ticket 12, header inspection with `scripts/inspect_slices.py` on `Z:`, 2026-10-02): both
+are **8-bit pixel data under a 16-bit header**, one byte per pixel, not truncation. The files are
+complete: the PixelData element's own length field is the half length and the bytes present
+match it, and file size minus pixel bytes is the same as on the sibling Slice of the same Series
+(1 452 B and 1 504 B). The bytes hold exactly Rows × Columns values; read as uint8 at
+(Rows, Columns) they form a smooth image (row-to-row correlation 0.988 and 0.985, max 211 and
+181). Read as 16-bit they cannot be the declared data: values reach 54 227 and 44 976 against
+`BitsStored` 12 (ceiling 4 095), and the high bytes reach 211 and 175 where the siblings' stay at
+2 and 1. Headers otherwise match the siblings (Siemens Skyra syngo MR E11; Siemens Healthineers
+MAGNETOM Lumina syngo MR XA60). Their Series kept every other Slice. Recommendation (the
+developer decides): keep both excluded in Cache v1 (2 of 819 635 Slices); the transform already
+skips such a Slice in the hidden test set without losing its Series, and decoding it as 8-bit
+would put it on an intensity scale its Series does not share. Details and the costed alternative in ticket 12.
 
 The odd cases the design guards against (off-plane Slices, duplicate positions, shape mismatches,
 missing geometry tags) did not occur once in the 24 386 Series; the guards stay, since the hidden

@@ -23,8 +23,6 @@ from rsna.data.tables import FINDINGS, PLANES
 from rsna.data.targets import WEIGHT_COLUMNS
 
 SERIES_TYPES = len(PLANES) * 2  # Anatomical_Plane x Fluid_Sensitive
-MAX_SERIES = 8
-SLICES_PER_SERIES = 24
 log = logging.getLogger(__name__)
 
 
@@ -66,7 +64,7 @@ class StudyDataset:
     `series_table` is `rsna.data.tables.load_series_table`'s table (the Series Descriptor
     columns are read); `cache_index` the Cache version's index (`StudyInstanceUID`,
     `SeriesInstanceUID`, `status`, `n_kept`), whose arrays are memory-mapped from `cache_dir`;
-    `targets` a Training Target table (`rsna.data.targets`) holding every Study. Studies without
+    `targets` a Training Target version (`rsna.data.targets`) holding every Study. Studies without
     an `ok` Series are dropped with a warning; `studies` holds the rest, in the given order, and
     `targets` and `weights` their Training Targets, float32 `(len(studies), 12)`.
 
@@ -84,8 +82,8 @@ class StudyDataset:
         cache_dir: Path,
         targets: pd.DataFrame,
         *,
-        slices_per_series: int = SLICES_PER_SERIES,
-        max_series: int = MAX_SERIES,
+        slices_per_series: int,
+        max_series: int,
     ) -> None:
         self.cache_dir = cache_dir
         self.slices_per_series = slices_per_series

@@ -38,6 +38,11 @@ def load_config(experiment: Path, base: Path = DEFAULT_BASE) -> dict:
     return merged
 
 
+def load_base(base: Path = DEFAULT_BASE) -> dict:
+    """The base config as written, `???` values included (for defaults such as the encoder name)."""
+    return _read(base)
+
+
 def experiment_id(experiment: Path) -> str:
     """The experiment id `NNN-slug` of the config file `experiment` (its stem).
 

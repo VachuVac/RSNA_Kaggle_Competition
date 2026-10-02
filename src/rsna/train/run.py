@@ -214,9 +214,10 @@ def _train_unit(
         val_keys = [(epoch, i) for i in range(len(val_ds))]
         val_loader = _loader(val_ds, val_keys, micro_batch, workers=workers, device=device)
         predictions = _predict(model, val_loader, device, autocast)
-        result = _score(predictions, val_ds)
-        _save_checkpoint(
+        result = macro_auc(val_ds.targets, val_ds.weights, predictions)
+        _write_atomically(
             unit_dir / CHECKPOINT_FILE,
+            torch.save,
             {
                 "epoch": epoch,
                 "model_state_dict": model.state_dict(),
@@ -226,22 +227,22 @@ def _train_unit(
                 "cv_auc": result.macro,
             },
         )
-        _write_table(
-            _prediction_table(predictions, val_ds, fold, seed),
+        _write_atomically(
             unit_dir / PREDICTIONS_DIR / f"epoch-{epoch:03d}.parquet",
+            _write_parquet,
+            _prediction_table(predictions, val_ds, fold, seed),
         )
         log.info(
-            "fold %d seed %d epoch %d: train loss %.4f, validation macro AUC %.4f "
-            "(%d Findings skipped), %.0f s",
+            "fold %d seed %d epoch %d: train loss %.4f, validation macro AUC %.4f (skipped: %s), %.0f s",
             fold,
             seed,
             epoch,
             float(np.mean(losses)) if losses else math.nan,
             result.macro,
-            len(result.skipped),
+            ", ".join(result.skipped) or "none",
             time.monotonic() - start,
         )
-    _write_table(_prediction_table(predictions, val_ds, fold, seed), unit_dir / OOF_FILE)
+    _write_atomically(unit_dir / OOF_FILE, _write_parquet, _prediction_table(predictions, val_ds, fold, seed))
     return result
 
 
@@ -296,10 +297,6 @@ def _predict(model: StudyModel, loader: DataLoader, device: torch.device, autoca
     return np.concatenate(probs) if probs else np.zeros((0, len(FINDINGS)), np.float32)
 
 
-def _score(probs: np.ndarray, dataset: StudyDataset) -> AucResult:
-    return macro_auc(dataset.targets, dataset.weights, probs)
-
-
 def _prediction_table(probs: np.ndarray, dataset: StudyDataset, fold: int, seed: int) -> pd.DataFrame:
     table = pd.DataFrame({"StudyInstanceUID": dataset.studies, "fold": fold, "seed": seed})
     return pd.concat([table, pd.DataFrame(probs, columns=list(FINDINGS))], axis=1)
@@ -324,19 +321,16 @@ def _autocast(device: torch.device, bf16: bool) -> Callable:
     return lambda: torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=bf16)
 
 
-def _save_checkpoint(path: Path, checkpoint: dict) -> None:
-    # A temporary name, then a rename: an interrupted save never leaves a whole-looking checkpoint.
+def _write_atomically(path: Path, write: Callable[[object, Path], object], content: object) -> None:
+    # A temporary name, then a rename: an interrupted write never leaves a whole-looking file.
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    torch.save(checkpoint, tmp)
+    write(content, tmp)
     os.replace(tmp, path)
 
 
-def _write_table(table: pd.DataFrame, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    table.to_parquet(tmp, index=False)
-    os.replace(tmp, path)
+def _write_parquet(table: pd.DataFrame, path: Path) -> None:
+    table.to_parquet(path, index=False)
 
 
 def _nanmean(values: list[float]) -> float:

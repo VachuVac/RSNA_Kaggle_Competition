@@ -17,10 +17,10 @@ def seed_everything(seed: int, deterministic: bool) -> None:
     `deterministic` turns on `torch.use_deterministic_algorithms` (with the cuBLAS workspace
     setting it needs); slower, for debugging a metric. `cudnn.benchmark` stays off either way: the
     encoder's batch is the packed real Series, whose count changes from step to step, and
-    autotuning every new shape cost ~40 s per shape on an A5000 (ticket 05 demo).
+    autotuning every new shape cost ~40 s per shape on an A5000 (docs/adr/0009).
     """
     random.seed(seed)
-    np.random.seed(seed)  # noqa: NPY002 - seeds libraries that draw from the global numpy state
+    np.random.seed(seed)
     torch.manual_seed(seed)
     if deterministic:
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -31,5 +31,5 @@ def seed_everything(seed: int, deterministic: bool) -> None:
 def seed_worker(worker_id: int) -> None:
     """`worker_init_fn` for every DataLoader: seeds numpy and `random` from torch's worker seed."""
     worker_seed = torch.initial_seed() % 2**32
-    np.random.seed(worker_seed)  # noqa: NPY002 - the global state, as above
+    np.random.seed(worker_seed)
     random.seed(worker_seed)

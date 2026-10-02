@@ -148,6 +148,18 @@ def test_the_run_directory_holds_the_merged_config_and_the_report(finished):
     assert "macro AUC" in (run_dir / "report.md").read_text(encoding="utf8")
 
 
+def test_the_report_holds_the_validation_macro_auc_of_the_last_checkpoint(finished):
+    run_dir, report = finished
+
+    checkpoint = torch.load(run_dir / "fold0-seed0" / "last.pt", map_location="cpu", weights_only=False)
+
+    assert report["units"][0]["macro_auc"] == _json_or_none(checkpoint["cv_auc"])
+
+
+def _json_or_none(value):
+    return None if math.isnan(value) else pytest.approx(value)
+
+
 def test_a_study_whose_weights_are_all_zero_is_never_sampled(finished):
     # UNWEIGHTED has no Cache arrays: reading it would have failed the run.
     run_dir, _ = finished

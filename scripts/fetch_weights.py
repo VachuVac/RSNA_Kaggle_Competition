@@ -13,11 +13,9 @@ import argparse
 import sys
 from pathlib import Path
 
-import yaml
-
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.models.study_model import fetch_weights
-from rsna.train.config import DEFAULT_BASE
+from rsna.train.config import load_base
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     if paths.weights is None:
         print(f"profile {paths.profile} has no weights directory", file=sys.stderr)
         return 2
-    encoder = args.encoder or yaml.safe_load(DEFAULT_BASE.read_text(encoding="utf8"))["model"]["encoder"]
+    encoder = args.encoder or load_base()["model"]["encoder"]
     print(f"weights: {fetch_weights(encoder, paths.weights)}")
     return 0
 

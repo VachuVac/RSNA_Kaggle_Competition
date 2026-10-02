@@ -34,6 +34,8 @@ max-doc-length = 100
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D", "ANN", "PLR"]
 "scripts/**" = ["T20"]
+# Seeding the legacy global numpy state is the point: libraries outside our control draw from it.
+"src/rsna/train/seeding.py" = ["NPY002"]
 # Exploration notebooks print and define one-off helpers without docstrings.
 "notebooks/**" = ["T20", "D1"]
 # The Prep Env imports these packages without torch/kagglehub installed everywhere, so heavy

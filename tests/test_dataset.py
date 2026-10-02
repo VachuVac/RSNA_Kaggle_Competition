@@ -60,6 +60,7 @@ def targets_for(studies):
 def dataset(tmp_path, series, **kwargs):
     table, index, directory = write_study_cache(tmp_path, series)
     studies = sorted({s[0] for s in series})
+    kwargs = {"slices_per_series": 24, "max_series": 8} | kwargs
     return StudyDataset(studies, table, index, directory, targets_for(studies), **kwargs)
 
 

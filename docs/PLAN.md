@@ -32,7 +32,7 @@ Working mode from now on: the **Container Agent** is the default agent (training
 1. **Research**:
    - **Models**: done 2026-10-02. `docs/research/models.md` (encoders, aggregation, libraries, inference budget; baseline in §8), `docs/research/backbones.md` and `docs/research/backbone-starting-point.md` (Slice encoder; the latter supersedes the former where they disagree), `docs/research/nv-reason-ct.md` (not useful). Baseline encoder `convnext_tiny.in12k_ft_in1k` under `torch.compile`; milestone-5 A/B against ConvNeXt V2-T and DINOv3 ConvNeXt-T. Inference on the T4 must use fp16 (bf16 is emulated, ~50× slower). `torch.compile` of DINOv3 ViTs needs `g++` in the image (only `gcc` today).
    - **Derived Labels**: how to derive labels from Reports in nine languages, and how to validate them on 58 Labelled Studies without overfitting (milestone 6, open question below).
-2. Milestone 5 (baseline, spec `.scratch/milestone-5-baseline/spec.md`) and milestone 6 (Derived Labels) alongside each other. Derived Labels v0 is the critical path: milestone 5's real runs wait for it.
+2. Milestone 5 (baseline, spec `.scratch/milestone-5-baseline/spec.md`) and milestone 6 (Derived Labels) alongside each other. Derived Labels v0 is the critical path: milestone 5's real runs wait for it. Milestone 5 has 15 tickets; implementation order and what runs in parallel: `.scratch/milestone-5-baseline/order.md` (wave 1, in parallel: 01 Series header table, 03 Training Targets, 09 Cache in RAM, 11 model-free prediction path; critical path 01 → 02 (header read on `Z:`, developer) → 04 → 05 → 06 → 07 → 10 → 14 → 15).
 
 ## Milestones
 

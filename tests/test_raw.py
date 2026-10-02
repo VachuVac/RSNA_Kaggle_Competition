@@ -5,7 +5,15 @@ import pandas as pd
 import pytest
 from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000Lossless
 
-from rsna.data.raw import decode_slice, read_header, read_transfer_syntax, series_dir, slice_path, slice_paths
+from rsna.data.raw import (
+    decode_slice,
+    listed_slice_paths,
+    read_header,
+    read_transfer_syntax,
+    series_dir,
+    slice_path,
+    slice_paths,
+)
 
 RAW = Path("Z:/share/raw")
 
@@ -91,3 +99,17 @@ def test_transfer_syntax_is_read_from_the_file_meta(tmp_path, make_dicom):
 def test_slice_decoded_from_its_header_holds_the_stored_values(tmp_path, make_dicom, syntax):
     path = make_dicom(tmp_path / "s.dcm", PIXELS, syntax)
     np.testing.assert_array_equal(decode_slice(read_header(path)), PIXELS)
+
+
+def test_listed_slice_paths_are_the_dcm_files_of_the_series_directory(tmp_path, make_raw_tree):
+    make_raw_tree(tmp_path, {"test": {"1": {"1.1": {"b": 1, "a": 1}, "1.2": {"c": 1}}}})
+    (tmp_path / "test_series" / "1" / "1.1" / "notes.txt").write_text("x")
+
+    paths = listed_slice_paths(tmp_path, "test", "1", "1.1")
+
+    assert paths == [tmp_path / "test_series/1/1.1/a.dcm", tmp_path / "test_series/1/1.1/b.dcm"]
+
+
+def test_listing_a_missing_series_directory_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        listed_slice_paths(tmp_path, "test", "1", "1.1")

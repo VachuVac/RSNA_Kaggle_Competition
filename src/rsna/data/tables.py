@@ -1,7 +1,8 @@
 """Study and Series tables: the competition CSVs read from the local `tables` copy.
 
 Owns how `train.csv` (Study table: Report and the twelve Findings) and `train_series.csv` /
-`test_series.csv` (Series table, both splits joined with a `split` column) are read, with
+`test_series.csv` (Series table, both splits joined with a `split` column), `test.csv` (the test
+Studies a Submission needs a row for) and the header of `sample_submission.csv` are read, with
 identifiers as strings. Every other module takes the returned
 DataFrames; nothing else reads those CSVs. CV folds will live here too.
 """
@@ -11,6 +12,8 @@ from pathlib import Path
 import pandas as pd
 
 STUDY_FILE = "train.csv"
+TEST_STUDY_FILE = "test.csv"
+SAMPLE_SUBMISSION_FILE = "sample_submission.csv"
 SERIES_FILES = {"train": "train_series.csv", "test": "test_series.csv"}
 ID_COLUMNS = ("StudyInstanceUID", "SeriesInstanceUID")
 # The twelve Findings, in the column order of train.csv and sample_submission.csv.
@@ -44,6 +47,47 @@ def labelled_studies(study_table: pd.DataFrame) -> set[str]:
     """
     labelled = study_table[list(FINDINGS)].notna().all(axis=1)
     return set(study_table.loc[labelled, "StudyInstanceUID"])
+
+
+def labelled_prevalence(study_table: pd.DataFrame) -> dict[str, float]:
+    """Share of positive Labelled Studies per Finding, in `FINDINGS` order.
+
+    `study_table` is what `load_study_table` returns; Report-only Studies are left out.
+
+    Raises:
+        ValueError: `study_table` holds no Labelled Study.
+    """
+    labelled = study_table[study_table["StudyInstanceUID"].isin(labelled_studies(study_table))]
+    if labelled.empty:
+        raise ValueError("no Labelled Study in the Study table")
+    return {finding: float(labelled[finding].mean()) for finding in FINDINGS}
+
+
+def load_test_study_table(tables: Path) -> pd.DataFrame:
+    """One row per test Study, in file order: the `StudyInstanceUID` column of `test.csv`.
+
+    Kaggle swaps `test.csv` for the real test set at scoring; this is the list a Submission
+    needs one row for. Identifiers are strings.
+
+    Raises:
+        FileNotFoundError: `test.csv` is absent from `tables`.
+    """
+    path = tables / TEST_STUDY_FILE
+    if not path.is_file():
+        raise FileNotFoundError(f"{TEST_STUDY_FILE} not found in tables directory {tables}")
+    return pd.read_csv(path, usecols=["StudyInstanceUID"], dtype={"StudyInstanceUID": str}, encoding="utf8")
+
+
+def load_submission_header(tables: Path) -> list[str]:
+    """Column names of `sample_submission.csv`, in order: the header a Submission must have.
+
+    Raises:
+        FileNotFoundError: `sample_submission.csv` is absent from `tables`.
+    """
+    path = tables / SAMPLE_SUBMISSION_FILE
+    if not path.is_file():
+        raise FileNotFoundError(f"{SAMPLE_SUBMISSION_FILE} not found in tables directory {tables}")
+    return list(pd.read_csv(path, nrows=0, encoding="utf8").columns)
 
 
 def load_series_table(tables: Path) -> pd.DataFrame:

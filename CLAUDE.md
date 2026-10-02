@@ -38,9 +38,9 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Concern | Home | Entrypoint |
 |---|---|---|
 | Paths, config loading, env profile (`windows` / `container` / `kaggle`) | `src/rsna/config.py` | reads `configs/paths.yaml` |
-| Reading `train.csv` / `*_series.csv`, Study/Series tables, CV folds | `src/rsna/data/tables.py` | |
+| Reading `train.csv` / `*_series.csv` / `test.csv` / the `sample_submission.csv` header, Study/Series tables, Labelled prevalence, CV folds | `src/rsna/data/tables.py` | |
 | Raw Data manifest: the one enumeration of `Z:`, parquet in `cache/`, verification against the Series table | `src/rsna/preprocess/manifest.py` | `scripts/build_manifest.py` |
-| Raw Data access: building Slice paths from the manifest, DICOM decode | `src/rsna/data/raw.py` | |
+| Raw Data access: building Slice paths from the manifest, listing one Series directory where there is no manifest (Kaggle test set; never on `Z:`), DICOM decode | `src/rsna/data/raw.py` | |
 | Raw Data sample: choosing its Studies, the capped idempotent copy into `cache/raw-sample/`, its index | `src/rsna/preprocess/raw_sample.py` | `scripts/copy_raw_sample.py` (Host Agent, Prep Env) |
 | DICOM tag dump: per-tag Slice presence over the Raw Data sample, verdicts for the tags the transform reads, Markdown for `docs/competition/dicom-tags.md` | `src/rsna/preprocess/tag_dump.py` | `scripts/dump_tags.py` (inside the container) |
 | Slice header inspection: declared vs actual PixelData length of single Slices beside a sibling of the same Series, 8-/16-bit readings of half-length data (ticket 12 of milestone 4) | `src/rsna/preprocess/slice_headers.py` | `scripts/inspect_slices.py` (Prep Env against `Z:`, or container against the Raw Data sample) |
@@ -56,7 +56,9 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Derived Labels from Reports | `src/rsna/preprocess/reports.py` | `scripts/derive_labels.py` |
 | Model architectures (encoders, Study-level aggregation, heads) | `src/rsna/models/` | |
 | Training loop, losses, metrics (macro AUC), checkpointing | `src/rsna/train/` | `scripts/train.py --config configs/exp/NNN.yaml` |
-| Inference, TTA, ensembling, `submission.csv` writing and validation | `src/rsna/infer/` | `scripts/predict.py`, `notebooks/submission.ipynb` |
+| Prediction: test tables + Raw Data root → Submission table; parallel per-Series transform, pluggable predictor (constant per Finding now), per-Study fallback, timing log, transform parameters from the bundled `params.json` | `src/rsna/infer/predict.py` | `notebooks/submission.ipynb` (ticket 12) |
+| Submission contract: validation against the `sample_submission.csv` header and `test.csv`, writing `submission.csv` | `src/rsna/infer/submission.py` | |
+| Model-backed predictors for `predict.py` (fold ensemble in fp16, TTA; milestone 5 ticket 14) | `src/rsna/infer/` | |
 | Per-experiment configs | `configs/exp/NNN-slug.yaml` | |
 | Prep Env definition: create script, loose yml, frozen lock | `env/windows-prep/` | `env/windows-prep/create.ps1` |
 | Training Container definition: image, compose services, pip requirements + lock, Kaggle Runtime record; VS Code "Reopen in Container" (`.devcontainer/devcontainer.json`, points at the compose `train` service) | `env/docker/` | `docker compose -f env/docker/compose.yaml run --rm train` |

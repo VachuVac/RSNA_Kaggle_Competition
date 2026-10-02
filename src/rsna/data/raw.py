@@ -2,10 +2,13 @@
 
 The Raw Data tree on Z: is `<raw>/<split>_series/<Study>/<Series>/<SOP>.dcm`. This module is
 the only place that layout is spelled out. Listing a Series' Slices goes through the manifest
-(CLAUDE.md hard rule 2: the share is never enumerated). DICOM decoding lives here too, so the
-Prep Env, the Training Container and the Submission notebook decode every Slice the same way.
+(CLAUDE.md hard rule 2: the share is never enumerated); only on a local disk without a manifest
+(the Kaggle Runtime's test set, the Raw Data sample) is one Series directory listed.
+DICOM decoding lives here too, so the Prep Env, the Training Container and the Submission
+notebook decode every Slice the same way.
 """
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -57,6 +60,24 @@ def slice_paths(raw: Path | None, manifest: pd.DataFrame, split: str, study: str
         & (manifest["SeriesInstanceUID"] == series)
     ].sort_values("SOPInstanceUID")
     return [slice_path(raw, split, study, series, sop) for sop in rows["SOPInstanceUID"]]
+
+
+def listed_slice_paths(raw: Path | None, split: str, study: str, series: str) -> list[Path]:
+    """Paths of the `.dcm` files in one Series directory, sorted by name; reads the directory.
+
+    For a local disk with no manifest (the Kaggle Runtime's test set): one directory listing per
+    Series, built from the Series table. Never call it on `Z:`, where listing every Series is the
+    enumeration CLAUDE.md hard rule 2 forbids; use `slice_paths` with the manifest there. Order
+    is for determinism only, not anatomical order.
+
+    Raises:
+        FileNotFoundError: the Series directory does not exist.
+        ValueError: as `series_dir`.
+    """
+    directory = series_dir(raw, split, study, series)
+    with os.scandir(directory) as entries:
+        names = sorted(e.name for e in entries if e.name.endswith(SLICE_SUFFIX) and e.is_file())
+    return [directory / name for name in names]
 
 
 def read_transfer_syntax(path: Path) -> str:

@@ -144,6 +144,19 @@ class _Slice:
     pixels: np.ndarray  # (Rows, Columns) float32, rescaled, MONOCHROME2
 
 
+@dataclass(frozen=True)
+class DecodedSeries:
+    """The Slices of one Series read and decoded, before any other exclusion or ordering.
+
+    `n_listed` is the number of paths given; `exclusions` holds the `decode_error` Slices. Opaque
+    otherwise: pass it to `transform_decoded`.
+    """
+
+    n_listed: int
+    slices: tuple[_Slice, ...]
+    exclusions: tuple[Exclusion, ...]
+
+
 def transform_series(
     paths: Sequence[Path], params: TransformParams, *, threads: int = 1
 ) -> tuple[np.ndarray | None, SeriesRecord]:
@@ -164,12 +177,26 @@ def transform_series(
     percentiles over all kept Slices at native resolution and scaled to 0-255; rounding to uint8
     happens once, after resizing. The array is `None` when no Slice is kept (status `empty`) or
     the bounds are equal (status `constant`). `threads` > 1 reads the Slices concurrently; the
-    result does not depend on it.
+    result does not depend on it. Equal to `transform_decoded(decode_series(paths), params)`,
+    for a caller that times the two halves apart.
 
     Raises:
         ValueError: no paths, or no kept Slice has `PixelSpacing`.
         OSError: a Slice file cannot be opened (missing, share dropped); unlike a file that
             opens but does not decode, that is not the Slice's fault, so the Series fails.
+    """
+    return transform_decoded(decode_series(paths, threads=threads), params)
+
+
+def decode_series(paths: Sequence[Path], *, threads: int = 1) -> DecodedSeries:
+    """Read and decode every Slice of one Series: the first half of `transform_series`.
+
+    A Slice that cannot be read or decoded becomes a `decode_error` exclusion. `threads` > 1
+    reads the Slices concurrently; the result does not depend on it.
+
+    Raises:
+        ValueError: no paths.
+        OSError: a Slice file cannot be opened.
     """
     if not paths:
         raise ValueError("a Series needs at least one Slice")
@@ -179,11 +206,26 @@ def transform_series(
             read = list(pool.map(_read, paths))
     else:
         read = [_read(path) for path in paths]
-    exclusions = [r for r in read if isinstance(r, Exclusion)]
-    decoded = [r for r in read if isinstance(r, _Slice)]
+    return DecodedSeries(
+        n_listed=len(paths),
+        slices=tuple(r for r in read if isinstance(r, _Slice)),
+        exclusions=tuple(r for r in read if isinstance(r, Exclusion)),
+    )
 
-    normal = _majority_normal(decoded)
-    kept = _drop_off_plane(decoded, normal, params, exclusions)
+
+def transform_decoded(
+    decoded: DecodedSeries, params: TransformParams
+) -> tuple[np.ndarray | None, SeriesRecord]:
+    """The second half of `transform_series`: exclusions, order, intensity, resize and pad.
+
+    Returns and raises as `transform_series` does (`ValueError` when no kept Slice has
+    `PixelSpacing`). `decoded` is not modified.
+    """
+    exclusions = list(decoded.exclusions)
+    decoded_slices = list(decoded.slices)
+
+    normal = _majority_normal(decoded_slices)
+    kept = _drop_off_plane(decoded_slices, normal, params, exclusions)
     order_key = _order_key(kept, normal)
     kept.sort(key=lambda s: _sort_key(s, order_key, normal))
     if order_key == "position":
@@ -191,8 +233,8 @@ def transform_series(
 
     shape = _majority(s.pixels.shape for s in kept) if kept else None
     counts = {
-        "n_listed": len(paths),
-        "n_decoded": len(decoded),
+        "n_listed": decoded.n_listed,
+        "n_decoded": len(decoded_slices),
         "n_kept": len(kept),
         **{f"excluded_{reason}": sum(e.reason == reason for e in exclusions) for reason in EXCLUSION_REASONS},
         "kept_other_shape": sum(s.pixels.shape != shape for s in kept),

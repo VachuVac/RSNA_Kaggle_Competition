@@ -3,7 +3,15 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from rsna.data.tables import FINDINGS, labelled_studies, load_series_table, load_study_table
+from rsna.data.tables import (
+    FINDINGS,
+    labelled_prevalence,
+    labelled_studies,
+    load_series_table,
+    load_study_table,
+    load_submission_header,
+    load_test_study_table,
+)
 
 
 def write_series_csv(tables: Path, name: str, rows: list[tuple[str, str]]) -> None:
@@ -92,3 +100,47 @@ def test_labelled_studies_have_every_finding_annotated():
     )
 
     assert labelled_studies(table) == {"labelled"}
+
+
+def test_labelled_prevalence_counts_only_labelled_studies():
+    nan = float("nan")
+    table = pd.DataFrame(
+        {
+            "StudyInstanceUID": ["a", "b", "c", "d", "report-only"],
+            **{f: [0.0, 0.0, 0.0, 0.0, nan] for f in FINDINGS},
+        }
+    )
+    table.loc[[0, 1, 2], "ACL"] = 1.0
+    table.loc[4, "Fracture"] = 1.0
+
+    prevalence = labelled_prevalence(table)
+
+    assert list(prevalence) == list(FINDINGS)
+    assert prevalence["ACL"] == 0.75
+    assert prevalence["Fracture"] == 0.0
+
+
+def test_labelled_prevalence_without_a_labelled_study_raises():
+    table = pd.DataFrame({"StudyInstanceUID": ["r"], **{f: [float("nan")] for f in FINDINGS}})
+
+    with pytest.raises(ValueError, match="no Labelled Study"):
+        labelled_prevalence(table)
+
+
+def test_test_study_table_keeps_file_order_and_string_identifiers(tmp_path):
+    (tmp_path / "test.csv").write_text("StudyInstanceUID\n9.10\n1.20\n", encoding="utf8")
+
+    table = load_test_study_table(tmp_path)
+
+    assert table["StudyInstanceUID"].tolist() == ["9.10", "1.20"]
+
+
+def test_missing_test_csv_raises(tmp_path):
+    with pytest.raises(FileNotFoundError, match="test.csv"):
+        load_test_study_table(tmp_path)
+
+
+def test_submission_header_is_read_from_the_sample_submission(tmp_path):
+    (tmp_path / "sample_submission.csv").write_text("StudyInstanceUID,ACL,Baker's\n1,0.5,0.5\n")
+
+    assert load_submission_header(tmp_path) == ["StudyInstanceUID", "ACL", "Baker's"]

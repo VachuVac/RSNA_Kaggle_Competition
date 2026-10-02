@@ -37,10 +37,10 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 
 | Concern | Home | Entrypoint |
 |---|---|---|
-| Paths, config loading, env profile (`windows` / `container` / `kaggle`) | `src/rsna/config.py` | reads `configs/paths.yaml` |
+| Paths, config loading, env profile (`windows` / `container` / `kaggle` / `raw-sample`, the Kaggle stand-in on the Raw Data sample) | `src/rsna/config.py` | reads `configs/paths.yaml` |
 | Reading `train.csv` / `*_series.csv` / `test.csv` / the `sample_submission.csv` header, Study/Series tables, Labelled prevalence, CV folds | `src/rsna/data/tables.py` | |
 | Raw Data manifest: the one enumeration of `Z:`, parquet in `cache/`, verification against the Series table | `src/rsna/preprocess/manifest.py` | `scripts/build_manifest.py` |
-| Raw Data access: building Slice paths from the manifest, listing one Series directory where there is no manifest (Kaggle test set; never on `Z:`), DICOM decode | `src/rsna/data/raw.py` | |
+| Raw Data access: building Slice paths from the manifest, listing one Series directory where there is no manifest (Kaggle test set; never on `Z:`), DICOM decode, which compressed transfer syntaxes lack a decoder | `src/rsna/data/raw.py` | |
 | Raw Data sample: choosing its Studies, the capped idempotent copy into `cache/raw-sample/`, its index | `src/rsna/preprocess/raw_sample.py` | `scripts/copy_raw_sample.py` (Host Agent, Prep Env) |
 | DICOM tag dump: per-tag Slice presence over the Raw Data sample, verdicts for the tags the transform reads, Markdown for `docs/competition/dicom-tags.md` | `src/rsna/preprocess/tag_dump.py` | `scripts/dump_tags.py` (inside the container) |
 | Slice header inspection: declared vs actual PixelData length of single Slices beside a sibling of the same Series, 8-/16-bit readings of half-length data (ticket 12 of milestone 4) | `src/rsna/preprocess/slice_headers.py` | `scripts/inspect_slices.py` (Prep Env against `Z:`, or container against the Raw Data sample) |
@@ -56,8 +56,9 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Derived Labels from Reports | `src/rsna/preprocess/reports.py` | `scripts/derive_labels.py` |
 | Model architectures (encoders, Study-level aggregation, heads) | `src/rsna/models/` | |
 | Training loop, losses, metrics (macro AUC), checkpointing | `src/rsna/train/` | `scripts/train.py --config configs/exp/NNN.yaml` |
-| Prediction: test tables + Raw Data root → Submission table; parallel per-Series transform, pluggable predictor (constant per Finding now), per-Study fallback, timing log, transform parameters from the bundled `params.json` | `src/rsna/infer/predict.py` | `notebooks/submission.ipynb` (ticket 12) |
+| Prediction: test tables + Raw Data root → Submission table; parallel per-Series transform, pluggable predictor (constant per Finding now), per-Study fallback, timing log, transform parameters from the bundled `params.json` | `src/rsna/infer/predict.py` | `notebooks/submission.ipynb` |
 | Submission contract: validation against the `sample_submission.csv` header and `test.csv`, writing `submission.csv` | `src/rsna/infer/submission.py` | |
+| Kaggle bundle: the code and decoder-wheel dataset folders (package, `configs/`, Cache `params.json`; wheels pinned in `env/docker/requirements.txt` for CPython 3.12 manylinux), and on Kaggle finding an attached dataset by its marker and installing the wheels offline | `src/rsna/infer/bundle.py` | `scripts/build_bundle.py` (inside the container) → `bundle/`; upload steps in `docs/experiments/004-kaggle-placeholder-run.md` |
 | Model-backed predictors for `predict.py` (fold ensemble in fp16, TTA; milestone 5 ticket 14) | `src/rsna/infer/` | |
 | Per-experiment configs | `configs/exp/NNN-slug.yaml` | |
 | Prep Env definition: create script, loose yml, frozen lock | `env/windows-prep/` | `env/windows-prep/create.ps1` |
@@ -66,7 +67,7 @@ Every concern has exactly one home, listed here. **Read this index first and ope
 | Tests (fast, synthetic tensors; no Raw Data) | `tests/test_<module>.py` | `python -m pytest` |
 | Experiment notes | `docs/experiments/NNN-slug.md` | template in `TEMPLATE.md` |
 
-Other directories: `notebooks/` is for exploration and plots; the second time a cell is copied, it becomes a function in its home module. Outputs are stripped on commit. Prefix a notebook with `NNN-` only when it belongs to experiment `NNN`. `cache/`, `checkpoints/`, `submissions/` are large local artefacts, git-ignored and read-denied. `.scratch/` is the local issue tracker.
+Other directories: `notebooks/` is for exploration and plots; the second time a cell is copied, it becomes a function in its home module. Outputs are stripped on commit. Prefix a notebook with `NNN-` only when it belongs to experiment `NNN`. `cache/`, `checkpoints/`, `submissions/` are large local artefacts, git-ignored and read-denied. `bundle/` (the Kaggle dataset folders) is git-ignored and rebuilt by `scripts/build_bundle.py`. `.scratch/` is the local issue tracker.
 
 ## Working conventions
 

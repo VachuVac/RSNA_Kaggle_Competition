@@ -91,7 +91,7 @@ It runs as `ubuntu` in the same image, with the same mounts and GPUs as `train`,
 
 ## Run a notebook headless
 
-In a container shell, the way the Submission notebook will be tested offline:
+In a container shell, the way a notebook is run headless (the Submission notebook's own command, with its bundle and the `raw-sample` profile, is in its first cell):
 
     jupyter nbconvert --to notebook --execute --inplace notebooks/NAME.ipynb
 

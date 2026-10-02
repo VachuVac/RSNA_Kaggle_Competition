@@ -1,7 +1,8 @@
 """Filesystem locations for one environment profile.
 
 Owns reading `configs/paths.yaml` and selecting the profile (`windows`, `container`,
-`kaggle`) that the current process runs under. Every other module obtains its paths from
+`kaggle`, or `raw-sample`, the Kaggle stand-in in the Training Container) that the current process
+runs under. Every other module obtains its paths from
 `load_paths()`; nothing else hard-codes a location (CLAUDE.md hard rules 1 and 3).
 """
 

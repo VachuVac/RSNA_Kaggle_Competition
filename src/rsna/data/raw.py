@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from pydicom import Dataset, dcmread
 from pydicom.filereader import read_file_meta_info
-from pydicom.pixels import pixel_array
+from pydicom.pixels import get_decoder, pixel_array
 
 SPLIT_DIRS = {"train": "train_series", "test": "test_series"}
 SLICE_SUFFIX = ".dcm"
@@ -26,6 +26,8 @@ TRANSFER_SYNTAXES = {
     "1.2.840.10008.1.2.4.70": "JPEG Lossless",
     "1.2.840.10008.1.2.4.90": "JPEG 2000",
 }
+COMPRESSED = ("1.2.840.10008.1.2.4.70", "1.2.840.10008.1.2.4.90")
+DECODING_PLUGIN = "pylibjpeg"
 
 
 def series_dir(raw: Path | None, split: str, study: str, series: str) -> Path:
@@ -103,4 +105,17 @@ def decode_slice(src: Path | Dataset) -> np.ndarray:
     Raises pydicom's errors for an unreadable file, and RuntimeError for a transfer syntax that
     pylibjpeg's installed plugins cannot decode (RLE, for one).
     """
-    return pixel_array(src, decoding_plugin="pylibjpeg")
+    return pixel_array(src, decoding_plugin=DECODING_PLUGIN)
+
+
+def missing_decoders() -> list[str]:
+    """Short names of the compressed `TRANSFER_SYNTAXES` that `decode_slice` cannot decode here.
+
+    Empty when pylibjpeg and its JPEG Lossless and JPEG 2000 plugins are installed. pydicom looks
+    for plugins once, at import, so packages installed after that are not seen.
+    """
+    return [
+        TRANSFER_SYNTAXES[uid]
+        for uid in COMPRESSED
+        if DECODING_PLUGIN not in get_decoder(uid).available_plugins
+    ]

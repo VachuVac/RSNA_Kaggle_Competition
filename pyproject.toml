@@ -42,6 +42,9 @@ max-doc-length = 100
 "src/rsna/preprocess/**" = ["PLC0415"]
 # The check's renderer is tested in the Prep Env, which has no torch; only measure_cuda imports it.
 "src/rsna/container_check.py" = ["PLC0415"]
+# The Submission notebook imports it before installing the decoder wheels, so pydicom (via rsna.data)
+# is imported only inside the builder.
+"src/rsna/infer/bundle.py" = ["PLC0415"]
 
 [tool.ruff.format]
 docstring-code-format = true

@@ -70,7 +70,7 @@ def test_unknown_key_raises(tmp_path):
         load_paths("windows", path)
 
 
-@pytest.mark.parametrize("profile", ["windows", "container", "kaggle"])
+@pytest.mark.parametrize("profile", ["windows", "container", "kaggle", "raw-sample"])
 def test_every_repo_profile_resolves(profile):
     paths = load_paths(profile, DEFAULT_PATHS_YAML)
     assert isinstance(paths, Paths)

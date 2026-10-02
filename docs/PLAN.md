@@ -24,6 +24,8 @@ Done:
 - **Training Targets** (milestone 5 ticket 03, 2026-10-02): `rsna.data.targets` owns Training Targets (one row per train Study, value + weight per Finding, `source` `annotation` / `derived:<version>` / `none`), its validation and the immutable named versions in `cache/targets/<name>.parquet`. `scripts/build_targets.py` built `labelled-only` from `train.csv`: 4 407 rows, 58 with weight 1. Milestone 6 writes Derived Label versions through `write_targets`.
 - **CV folds** (milestone 5 ticket 04, 2026-10-02): `rsna.data.tables.assign_folds(study_table, headers, seed)` rebuilds 5 folds from the Study table, the Series header table's `PatientID` and a seed (not stored). Grouped by patient, which on the real tables is Study-level; the 58 Labelled Studies come out 12/12/12/11/11, fold sizes 882/882/881/881/881 (note 003). It refuses a header table that does not cover every train Study.
 
+- **Submission notebook and Kaggle bundle** (milestone 5 ticket 12, 2026-10-02): `scripts/build_bundle.py` (`rsna.infer.bundle`) writes `bundle/rsna-knee-code/` (package, `configs/`, Cache v1 `params.json`) and `bundle/rsna-knee-wheels/` (the three pylibjpeg wheels, CPython 3.12 manylinux_2_17). `notebooks/submission.ipynb` finds both by their marker files, installs the wheels offline, fails loudly on a missing decoder and writes the validated `submission.csv`; it runs headless in the container on the Raw Data sample (profile `raw-sample`, 3 Studies, 557 Slices, 11.9 s). Upload and run steps for ticket 13: `docs/experiments/004-kaggle-placeholder-run.md`.
+
 Not done:
 - Derived Labels: with 58 Labelled Studies they are the main training signal, not an extension; milestone 6 needs to move ahead of or alongside the baseline.
 

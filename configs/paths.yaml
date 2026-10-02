@@ -1,7 +1,7 @@
 # Single source of truth for filesystem locations. Code reads this via rsna.config; nothing hard-codes a path.
 # Two roots on purpose: see docs/adr/0001 and docs/adr/0003.
 #
-# Select a profile with RSNA_ENV=windows|container|kaggle (default: windows); an explicit
+# Select a profile with RSNA_ENV=windows|container|kaggle|raw-sample (default: windows); an explicit
 # argument to load_paths() overrides the variable.
 # `tables` is the local copy of the five competition CSVs, so table reads never pay share latency.
 
@@ -30,3 +30,13 @@ kaggle:
   tables: '/kaggle/input/rsna-knee-abnormality-detection'  # the CSVs are already on local disk here
   checkpoints: '/kaggle/input'                     # weights arrive as an attached Kaggle dataset
   submissions: '/kaggle/working'
+
+# The kaggle profile's stand-in inside the Training Container: the Submission notebook run headless
+# on the Raw Data sample (RSNA_ENV=raw-sample; notebooks/submission.ipynb says how).
+raw-sample:
+  raw: '/workspace/cache/raw-sample'               # rsna.preprocess.raw_sample.sample_dir
+  repo: '/workspace'
+  cache: '/workspace/cache'
+  tables: '/workspace/cache/tables'
+  checkpoints: '/workspace/checkpoints'
+  submissions: '/workspace/submissions/raw-sample'

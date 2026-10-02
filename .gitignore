@@ -2,6 +2,8 @@
 cache/
 checkpoints/
 submissions/
+# Kaggle dataset folders written by scripts/build_bundle.py
+/bundle/
 /data/
 *.npy
 *.npz

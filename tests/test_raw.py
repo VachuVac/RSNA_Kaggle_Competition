@@ -8,6 +8,7 @@ from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000
 from rsna.data.raw import (
     decode_slice,
     listed_slice_paths,
+    missing_decoders,
     read_header,
     read_transfer_syntax,
     series_dir,
@@ -113,3 +114,7 @@ def test_listed_slice_paths_are_the_dcm_files_of_the_series_directory(tmp_path, 
 def test_listing_a_missing_series_directory_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         listed_slice_paths(tmp_path, "test", "1", "1.1")
+
+
+def test_every_compressed_transfer_syntax_has_a_decoder_here():
+    assert missing_decoders() == []

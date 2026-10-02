@@ -148,7 +148,26 @@ The odd cases the design guards against (off-plane Slices, duplicate positions, 
 missing geometry tags) did not occur once in the 24 386 Series; the guards stay, since the hidden
 test set is not this download.
 
-Spot-check on the real Cache (`notebooks/spot-check-cache.ipynb`): pending.
+Spot-check on the real Cache (`notebooks/spot-check-cache.ipynb`, run headless 2026-10-02 by the
+developer, images reviewed by the Container Agent): 20 random Series per plane (Sagittal 9 871,
+Coronal 8 613, Axial 5 902 Series in the Cache) and one full stack per plane.
+
+- **Orientation**: consistent within each plane: Sagittal and Coronal upright, Axial with the
+  patella at the top. No mirrored or rotated Series seen.
+- **Slice order**: the three full stacks run smoothly from one side of the knee to the other (no
+  jumps or reversals).
+- **Padding**: only at the edges; anatomy never cut.
+- **Intensity**: fluid bright without flat saturation on fat-suppressed Series; non-fat-suppressed
+  Series not washed out. `p_low` is 0 in nearly every Series (background air exceeds 0.5 % of the
+  voxels), so the upper percentile does the scaling.
+- **Worth knowing for milestone 5**: the long 3D Axial Series (S = 160–176) have a wide,
+  non-square field of view, so after the millimetre-preserving pad the knee spans only ~80 px of
+  the 256 tile. That is the transform working as designed (ADR-0008), but those Series carry
+  much less detail; a fixed-millimetre crop at training time (possible from the recorded
+  geometry) would recover it.
+- Order is by position along the Slice normal in patient coordinates, so in anatomical terms a
+  Sagittal stack runs medial→lateral in one knee and lateral→medial in the other. Not a defect;
+  the model must not assume a direction (flip augmentation along S, or laterality as an input).
 
 ## Conclusion
 

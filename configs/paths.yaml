@@ -24,10 +24,10 @@ container:
   ram_cache: '/ram-cache'                          # tmpfs (env/docker/compose.yaml); emptied on every container stop
 
 kaggle:
-  raw: '/kaggle/input/rsna-knee-abnormality-detection'
+  raw: '/kaggle/input/competitions/rsna-knee-abnormality-detection'
   repo: '/kaggle/working'
   cache: '/kaggle/working/cache'
-  tables: '/kaggle/input/rsna-knee-abnormality-detection'  # the CSVs are already on local disk here
+  tables: '/kaggle/input/competitions/rsna-knee-abnormality-detection'  # the CSVs are already on local disk here
   checkpoints: '/kaggle/input'                     # weights arrive as an attached Kaggle dataset
   submissions: '/kaggle/working'
 

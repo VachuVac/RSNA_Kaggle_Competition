@@ -14,7 +14,8 @@ scores AUC 0.5 by construction and fails check 4 of `validate-submission` (degen
    and JPEG 2000 through them?
 2. What does decoding cost there: ms per Slice, CPUs, RAM, end-to-end time for 3 Studies? This
    is the first measured input to `docs/research/models.md` open question 1 (the 9 h budget).
-3. Are the mount paths right: the competition data at `/kaggle/input/rsna-knee-abnormality-detection`
+3. Are the mount paths right: the competition data at `/kaggle/input/competitions/rsna-knee-abnormality-detection`
+   (the newer layout; the old `/kaggle/input/rsna-knee-abnormality-detection` was the first guess)
    (`configs/paths.yaml`, profile `kaggle`) and the two bundle datasets under `/kaggle/input`?
 
 ## Local run in the Training Container (2026-10-02)
@@ -104,6 +105,11 @@ To the Container Agent: the printed output of cells 1–4 (bundle marker; wheel 
 Kaggle Runtime version shown under Environment.
 
 ## Results (Kaggle)
+
+Mount layout, `!ls /kaggle/input /kaggle/input/*` in the new notebook (2026-10-02): `competitions/`
+and `datasets/`; the competition at `/kaggle/input/competitions/rsna-knee-abnormality-detection`,
+our datasets under `/kaggle/input/datasets/<owner>/`. The `kaggle` profile in `configs/paths.yaml`
+pointed at the old layout and was corrected; the markers are found at either depth.
 
 Pending ticket 13.
 

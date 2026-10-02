@@ -111,13 +111,33 @@ and `datasets/`; the competition at `/kaggle/input/competitions/rsna-knee-abnorm
 our datasets under `/kaggle/input/datasets/<owner>/`. The `kaggle` profile in `configs/paths.yaml`
 pointed at the old layout and was corrected; the markers are found at either depth.
 
-Pending ticket 13.
+Run by the developer 2026-10-02, interactive (13:46) and as a saved version (13:54), notebook
+`rsna-knee-submission`, GPU T4 x2, internet off, pinned environment; code dataset at commit
+`8965c7e`. **Not submitted.**
 
-| | Kaggle | Training Container (local) |
-|---|---|---|
-| Wheels installed offline | | already installed |
-| CPUs / RAM | | 64 / 304 GB |
-| Slices | | 557 |
-| Decode ms per Slice per worker | | 41.4 |
-| Wall time, prediction | | 11.9 s |
-| Notebook total (version run) | | |
+| | Kaggle (saved version) | Kaggle (interactive) | Training Container (local) |
+|---|---|---|---|
+| Kaggle Runtime | `gcr.io/kaggle-gpu-images/python@sha256:37c64f7d…` (tag v170), the digest in `env/docker/kaggle-runtime.txt` | same | built to match (ADR-0006) |
+| Wheels installed offline | yes, 2.1.0 / 2.4.0 / 2.6.0, decoders OK | yes | already installed |
+| CPUs / RAM | **4 / 33.7 GB** | 4 / 33.7 GB | 64 / 304 GB |
+| Studies / Series / Slices | 3 / 15 / 557, 0 fallback | same | same |
+| Decode ms per Slice per worker | 22.7 | 21.8 | 41.4 |
+| Transform, worker seconds | 3.9 | 3.8 | |
+| Wall time, prediction | 9.1 s | 8.8 s | 11.9 s |
+| Notebook total (version run) | ~32 s (log end; prediction ends at 22.8 s) | | |
+
+## Conclusion
+
+1. **The Kaggle side works offline**: the bundle datasets are found by marker under the new
+   `/kaggle/input/datasets/<owner>/` layout, the wheels install without internet, the competition
+   data is read from `/kaggle/input/competitions/...`, and a valid `submission.csv` is written.
+   The scoring image is the one the Training Container mirrors.
+2. **Decode budget, first estimate**: 9.1 s wall for 557 Slices is ~16 ms of wall time per Slice
+   on 4 CPUs. The hidden test set (~1 300 Studies, ~242 k Slices, `docs/research/models.md` §7)
+   would take ~65 min to decode and transform at that rate, leaving most of the 9 h for models.
+   Caveats: 557 Slices is tiny, the placeholder files may have been in the page cache, and reading
+   ~168 GB from Kaggle's input disk is unmeasured; the real figure can be higher.
+3. **Only 4 CPUs and 34 GB RAM**: ticket 14 must overlap decoding with the GPU and keep the
+   per-worker memory small; the decode path is the CPU bottleneck, not the model.
+4. Cosmetic: every log line is printed twice (two handlers on the root logger in the notebook);
+   fix when the notebook is next touched.

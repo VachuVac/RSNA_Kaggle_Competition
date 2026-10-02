@@ -10,12 +10,20 @@ temporary name and renamed, so an interrupted write never looks finished), `inde
 its array, so a resumed Preprocessing Pass knows what is done and can rebuild both tables).
 Training memory-maps the arrays (`read_array`); nothing else knows the layout. Torch-free: the
 Prep Env writes the Cache.
+
+Cache in RAM: the `D:` Cache root is the master copy. In the Training Container one version is
+copied into a RAM-backed root (`copy_to_ram`, `ram_cache` in `configs/paths.yaml`) so epochs
+read from RAM, not from the bind mount; `resolve_version` returns that copy when it is complete
+and the `D:` version otherwise, so a missing copy slows a run but never stops it.
 """
 
 import json
+import logging
 import os
+import shutil
 from collections.abc import Callable, Iterable
-from dataclasses import asdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 from importlib import metadata
 from pathlib import Path
 
@@ -34,6 +42,7 @@ RECORDS_DIR = "records"
 ARRAY_SUFFIX = ".npy"
 RECORD_SUFFIX = ".json"
 TMP_SUFFIX = ".tmp"
+RAM_COPY_MARKER = "ram-copy-complete.json"
 # Distributions whose versions decide the arrays' bytes (docs/adr/0008, cross-environment check).
 LIBRARIES = (
     "numpy",
@@ -43,6 +52,8 @@ LIBRARIES = (
     "pylibjpeg-libjpeg",
     "pylibjpeg-openjpeg",
 )
+
+log = logging.getLogger(__name__)
 
 
 def version_name(params: TransformParams) -> str:
@@ -194,6 +205,106 @@ def read_series_records(directory: Path, series: Iterable[str]) -> tuple[list[di
         rows.append(record["row"])
         exclusions.extend(record["exclusions"])
     return rows, exclusions
+
+
+@dataclass(frozen=True)
+class RamCopyReport:
+    """What `copy_to_ram` did: files in the version, files it copied, and their bytes."""
+
+    files: int
+    copied: int
+    bytes_total: int
+    bytes_copied: int
+
+
+def copy_to_ram(cache: Path, ram_cache: Path, version: str, threads: int = 4) -> RamCopyReport:
+    """Copy the Cache version `version` from the Cache root `cache` to the RAM root `ram_cache`.
+
+    Idempotent: copies only `params.json`, the two tables and the index's arrays that are
+    missing in RAM or differ in size, each under a temporary name then renamed. The completion
+    marker is removed first and written last, after every file is checked against the `D:`
+    size, so an interrupted copy is never taken for a complete one (`resolve_version`).
+    Stats every file of the version on `D:` (~24 400 for Cache v1).
+
+    Raises:
+        FileNotFoundError: a file the index or the version names is missing on `D:`.
+        OSError: the bytes still to copy exceed the free space of `ram_cache`.
+    """
+    source, target = cache / version, ram_cache / version
+    sizes = {rel: (source / rel).stat().st_size for rel in _version_files(source)}
+    todo = [rel for rel, size in sizes.items() if _size(target / rel) != size]
+    needed = sum(sizes[rel] for rel in todo)
+    target.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(target).free
+    if needed > free:
+        raise OSError(
+            f"{version} needs {needed / 1e9:.1f} GB more in {ram_cache}, which has {free / 1e9:.1f} GB free"
+        )
+    (target / RAM_COPY_MARKER).unlink(missing_ok=True)
+
+    def copy(rel: str) -> None:
+        _write_atomically(target / rel, lambda tmp: shutil.copyfile(source / rel, tmp))
+
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(copy, todo))
+    wrong = [rel for rel, size in sizes.items() if _size(target / rel) != size]
+    if wrong:
+        raise OSError(f"{len(wrong)} files of {version} differ in size after the copy, e.g. {wrong[0]}")
+    marker = {"source": source.as_posix(), "params": read_params(source), "files": sizes}
+    _write_atomically(
+        target / RAM_COPY_MARKER, lambda tmp: tmp.write_text(json.dumps(marker), encoding="utf8")
+    )
+    return RamCopyReport(len(sizes), len(todo), sum(sizes.values()), needed)
+
+
+def resolve_version(cache: Path, ram_cache: Path | None, version: str) -> Path:
+    """The directory training reads the Cache version `version` from.
+
+    The RAM copy under `ram_cache` when `copy_to_ram` completed it for the version now on `D:`
+    (same `params.json` and index size) and every copied file is present at its size;
+    otherwise the `D:` version under `cache`, with a warning logged unless `ram_cache` is
+    `None` (no RAM root in this profile).
+    """
+    disk = cache / version
+    if ram_cache is None:
+        return disk
+    ram = ram_cache / version
+    problem = _ram_copy_problem(disk, ram)
+    if problem is None:
+        return ram
+    log.warning(
+        "reading Cache %s from %s, not RAM: %s; run scripts/copy_cache_to_ram.py", version, cache, problem
+    )
+    return disk
+
+
+def _ram_copy_problem(disk: Path, ram: Path) -> str | None:
+    try:
+        marker = json.loads((ram / RAM_COPY_MARKER).read_text(encoding="utf8"))
+    except FileNotFoundError:
+        return "the RAM copy is not complete (no marker)"
+    try:
+        if marker["params"] != read_params(disk) or marker["files"][INDEX_FILE] != _size(disk / INDEX_FILE):
+            return "the version on D: changed since the copy"
+    except FileNotFoundError:
+        return "the version on D: has no params.json"
+    missing = [rel for rel, size in marker["files"].items() if _size(ram / rel) != size]
+    if missing:
+        return f"{len(missing)} copied files are missing or changed, e.g. {missing[0]}"
+    return None
+
+
+def _version_files(directory: Path) -> list[str]:
+    # The files training reads, from the index: the records/ directory is for resuming a pass only.
+    arrays = read_index(directory)["array"].dropna().tolist()
+    return [PARAMS_FILE, INDEX_FILE, EXCLUDED_FILE, *arrays]
+
+
+def _size(path: Path) -> int | None:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return None
 
 
 def _record_path(directory: Path, series: str) -> Path:

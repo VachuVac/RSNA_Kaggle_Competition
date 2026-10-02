@@ -29,6 +29,7 @@ container:
   tables: '/workspace/cache/tables'
   checkpoints: '/workspace/checkpoints'
   submissions: '/workspace/submissions'
+  ram_cache: '/ram-cache'
 """
 
 

@@ -9,7 +9,7 @@ Mounts `D:\Vachuskuv_pruser\RSNA` at `/workspace` and nothing else. Never a shar
 ## Files
 
 - `Dockerfile`: base image, system tools (git, curl, jq, ripgrep, procps, less), torchvision from the cu128 index, the pip requirements, the NVML hook, ruff, system git config (`safe.directory /workspace`, `core.fileMode false`, the Container Agent's identity), Claude Code, the pre-commit hook environments. User `ubuntu` (UID 1000, from the base image). `RSNA_ENV=container`; `HF_HOME` and `TORCH_HOME` under `cache/pretrained/`, so downloaded weights persist on `D:`. The `rsna` package is imported from `/workspace/src` via `PYTHONPATH`; nothing from the repo is copied in (`.dockerignore` at the repo root admits only the files the build copies).
-- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`. The repo bind mount plus the two `rsna-*` named volumes. The `jupyter` service copies all of that (a YAML merge of `train`) and adds JupyterLab on `127.0.0.1:8888`, behind the `jupyter` profile.
+- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`, a 2 min stop grace period. The repo bind mount, the two `rsna-*` named volumes, and a 70 GB `tmpfs` at `/ram-cache` for the Cache in RAM (below). The `jupyter` service copies all of that (a YAML merge of `train`) and adds JupyterLab on `127.0.0.1:8888`, behind the `jupyter` profile.
 - `requirements.txt`: loose list. Edit this to add a package, then rebuild and refreeze the lock. torch and torchvision are never listed here. The DICOM decoders (`pylibjpeg`, `-libjpeg`, `-openjpeg`) are pinned to the Prep Env's versions and are not in the Kaggle Runtime, so the Submission notebook needs their wheels uploaded as a Kaggle dataset. JupyterLab and its `jupyter-lsp` are the only packages exempt from the Kaggle Runtime's versions, because they never run in the Submission notebook; they resolve to the newest JupyterLab that fits Kaggle's `jupyter_server` 2.12.5 (4.5.11 on 2026-09-24).
 - `requirements.lock.txt`: `pip freeze` inside the built image (torch, torchvision and torchaudio excluded), used as a pip constraints file on the next build. The build also uses `kaggle-runtime.txt` as constraints and re-requests the base image's own packages, so every package the Kaggle Runtime also has ends up at Kaggle's version.
 - `wsl_nvml_first.py` + `.pth`: installed into the image's site-packages; initialises NVML at every Python start, because the first `cuInit` segfaults with all four GPUs visible otherwise (`docs/environment.md`). Do not remove it without rerunning the check with four GPUs.
@@ -26,6 +26,16 @@ The first run builds the image `rsna-train:dev`. Then check the container:
     python scripts/check_container.py
 
 It prints CUDA, write access to `/workspace`, read speed, NCCL and DICOM decode as Markdown, and exits 1 if a check fails (`--help` lists the sections; `--sections decode` runs the quick one).
+
+## Copy the Cache into RAM (start of every session)
+
+Training reads the Cache version from `/ram-cache` (a 70 GB `tmpfs`, `ram_cache` in the `container` profile of `configs/paths.yaml`), not from the `D:` bind mount. `D:` stays the master copy. The `tmpfs` is emptied whenever the container stops, so after every start, before training, in a container shell:
+
+    python scripts/copy_cache_to_ram.py
+
+It copies Cache v1 (`s256-mmpad-p005-995`, ~54 GB; `--version` picks another) from `/workspace/cache`, checks every file against the Cache index and `params.json`, and writes a completion marker last. Rerunning it copies only missing or size-mismatched files, so an interrupted copy is resumed by running it again. `--measure-read` then times one read of every array. If the copy is missing or incomplete, training still runs: it reads from `D:` and logs a warning naming this script.
+
+The cap plus the 64 GB `shm_size` must leave room for the run in the WSL VM's ~283 GB with no swap; a 384² Cache (~118 GB) needs a larger cap. Only bytes written to the `tmpfs` use memory. The `jupyter` service gets its own, empty `tmpfs`; do not fill both at once. `docker stop` gives the run 2 min (`stop_grace_period`) between SIGTERM and SIGKILL to save a checkpoint.
 
 ## Start the Container Agent
 

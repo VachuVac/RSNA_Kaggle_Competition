@@ -22,6 +22,11 @@ def test_container_profile_has_no_raw(paths_yaml):
     assert paths.cache == Path("/workspace/cache")
 
 
+def test_ram_cache_is_container_only(paths_yaml):
+    assert load_paths("container", paths_yaml).ram_cache == Path("/ram-cache")
+    assert load_paths("windows", paths_yaml).ram_cache is None
+
+
 def test_unknown_profile_raises(paths_yaml):
     with pytest.raises(ValueError, match="laptop"):
         load_paths("laptop", paths_yaml)
@@ -74,3 +79,9 @@ def test_every_repo_profile_resolves(profile):
 
 def test_repo_container_profile_has_no_raw():
     assert load_paths("container", DEFAULT_PATHS_YAML).raw is None
+
+
+def test_repo_container_profile_has_a_ram_cache_outside_the_bind_mount():
+    paths = load_paths("container", DEFAULT_PATHS_YAML)
+    assert paths.ram_cache is not None
+    assert not paths.ram_cache.is_relative_to(paths.repo)

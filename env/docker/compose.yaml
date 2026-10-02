@@ -11,6 +11,7 @@ services:
     image: rsna-train:dev
     gpus: all
     shm_size: 64gb             # DataLoader workers and NCCL's SHM transport; Docker's default is 64 MB
+    stop_grace_period: 2m      # docker stop sends SIGTERM, then SIGKILL after this: time to save a checkpoint
     ulimits:
       memlock: -1              # NCCL guidance for containers
     init: true
@@ -30,6 +31,13 @@ services:
       - type: volume
         source: rsna-shell-history   # HISTFILE
         target: /commandhistory
+      # Cache in RAM: one Cache version copied from /workspace/cache by scripts/copy_cache_to_ram.py.
+      # Emptied on every container stop. The cap plus shm_size must leave the run room in the WSL VM
+      # (~283 GB, no swap). Path: ram_cache in configs/paths.yaml.
+      - type: tmpfs
+        target: /ram-cache
+        tmpfs:
+          size: 70gb
     command: bash
 
   # Same image, mounts, GPUs and user as train. Behind a profile, so nothing listens unless asked.

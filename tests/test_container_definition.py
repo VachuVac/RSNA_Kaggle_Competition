@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from rsna.config import load_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER_DIR = ROOT / "env" / "docker"
 PIP_FILES = ("requirements.txt", "requirements.lock.txt")
@@ -16,6 +18,9 @@ LOCAL_ONLY = {"jupyterlab", "jupyter-lsp"}
 DICOM_DECODERS = ("pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg")
 PREP_ENV_LOCK = ROOT / "env" / "windows-prep" / "requirements.lock.txt"
 PREP_ENV_YML = ROOT / "env" / "windows-prep" / "environment.yml"
+RAM_CACHE_GB = 70
+# Memory the WSL VM sees (docs/environment.md); swap is 0, so tmpfs + shm must leave the run room.
+WSL_VM_GB = 283
 
 
 def normalize(name):
@@ -132,6 +137,27 @@ def test_repo_is_the_only_bind_mount():
     for name, service in services().items():
         binds = [v for v in service["volumes"] if v["type"] == "bind"]
         assert [(b["source"], b["target"]) for b in binds] == [("../..", "/workspace")], name
+
+
+def test_ram_cache_is_a_capped_tmpfs_at_the_container_profile_path():
+    ram_cache = load_paths("container").ram_cache.as_posix()
+    for name, service in services().items():
+        tmpfs = [v for v in service["volumes"] if v["type"] == "tmpfs"]
+        assert [v["target"] for v in tmpfs] == [ram_cache], name
+        assert parse_gb(tmpfs[0]["tmpfs"]["size"]) == RAM_CACHE_GB, name
+
+
+def test_ram_cache_leaves_room_for_shared_memory_in_the_wsl_vm():
+    assert RAM_CACHE_GB + parse_gb(train_service()["shm_size"]) <= WSL_VM_GB - 100
+
+
+def test_docker_stop_leaves_time_to_save_a_checkpoint():
+    grace = re.fullmatch(r"(\d+)([sm])", train_service()["stop_grace_period"])
+    assert int(grace.group(1)) * {"s": 1, "m": 60}[grace.group(2)] >= 120
+
+
+def parse_gb(size):
+    return int(re.fullmatch(r"(\d+)gb?", str(size)).group(1))
 
 
 def named_volumes():

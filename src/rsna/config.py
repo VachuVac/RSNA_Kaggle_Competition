@@ -18,7 +18,12 @@ DEFAULT_PROFILE = "windows"
 
 @dataclass(frozen=True)
 class Paths:
-    """Locations of one profile. `raw` and `kagglehub_cache` are `None` where Z: is unreachable."""
+    """Locations of one profile.
+
+    `raw` and `kagglehub_cache` are `None` where Z: is unreachable. `ram_cache` is the
+    RAM-backed root that Cache versions are copied to for training (`rsna.data.cache`); `None`
+    outside the Training Container.
+    """
 
     profile: str
     repo: Path
@@ -28,9 +33,10 @@ class Paths:
     submissions: Path
     raw: Path | None = None
     kagglehub_cache: Path | None = None
+    ram_cache: Path | None = None
 
 
-_OPTIONAL = {"raw", "kagglehub_cache"}
+_OPTIONAL = {"raw", "kagglehub_cache", "ram_cache"}
 _REQUIRED = {f.name for f in fields(Paths)} - _OPTIONAL - {"profile"}
 
 

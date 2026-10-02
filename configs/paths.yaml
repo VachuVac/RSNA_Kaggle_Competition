@@ -21,6 +21,7 @@ container:
   tables: '/workspace/cache/tables'
   checkpoints: '/workspace/checkpoints'
   submissions: '/workspace/submissions'
+  ram_cache: '/ram-cache'                          # tmpfs (env/docker/compose.yaml); emptied on every container stop
 
 kaggle:
   raw: '/kaggle/input/rsna-knee-abnormality-detection'

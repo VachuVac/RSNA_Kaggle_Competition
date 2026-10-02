@@ -13,6 +13,7 @@ windows:
   tables: 'D:/Vachuskuv_pruser/RSNA/cache/tables'
   checkpoints: 'D:/Vachuskuv_pruser/RSNA/checkpoints'
   submissions: 'D:/Vachuskuv_pruser/RSNA/submissions'
+  weights: 'D:/Vachuskuv_pruser/RSNA/weights'
 
 container:
   raw: null                                        # Deliberately absent: the container never sees Z:.
@@ -22,6 +23,7 @@ container:
   checkpoints: '/workspace/checkpoints'
   submissions: '/workspace/submissions'
   ram_cache: '/ram-cache'                          # tmpfs (env/docker/compose.yaml); emptied on every container stop
+  weights: '/workspace/weights'                    # pretrained encoder weights (scripts/fetch_weights.py)
 
 kaggle:
   raw: '/kaggle/input/competitions/rsna-knee-abnormality-detection'

@@ -1,0 +1,35 @@
+# Every key a training run reads, with its default. An experiment config (configs/exp/NNN-slug.yaml)
+# sets only what differs; a key not defined here is refused, and `???` must be set by the experiment
+# (rsna.train.config, .claude/rules/configs.md). Values follow docs/research/models.md §8 and the
+# milestone 5 spec.
+
+paths_profile: container        # profile of configs/paths.yaml
+
+folds: [0, 1, 2, 3, 4]          # validation folds to train, one run unit per (fold, seed)
+seeds: [0]
+cv_seed: 0                      # rsna.data.tables.assign_folds; independent of the training seeds
+
+data:
+  cache_version: s256-mmpad-p005-995   # Cache v1 (docs/experiments/002-preprocessing-pass.md)
+  targets: ???                  # Training Target version in cache/targets/ (rsna.data.targets)
+  slices_per_series: 24         # K, uniform resampling over the whole Series
+  max_series: 8                 # per Study (94 % of train Studies have 8 or fewer)
+
+model:
+  encoder: convnext_tiny.in12k_ft_in1k  # timm name, or `tiny` (test stand-in)
+  pretrained: true              # weights from paths `weights` (scripts/fetch_weights.py)
+  drop_path_rate: 0.2
+  grad_checkpointing: true
+  gru_hidden: 256               # per direction; a Series token is twice this
+  attention_hidden: 128         # attention-MIL over Slices
+  compile: true                 # torch.compile of the encoder
+
+train:
+  epochs: 10
+  global_batch: 12              # Studies per optimizer step, whatever the micro-batch
+  lr_encoder: 5.0e-5
+  lr_head: 2.0e-4               # everything but the encoder
+  weight_decay: 0.05
+  warmup_epochs: 1              # linear warmup, then cosine to 0
+  bf16: true                    # autocast
+  deterministic: false

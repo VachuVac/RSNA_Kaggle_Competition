@@ -58,3 +58,6 @@ access_token
 Thumbs.db
 .vscode/
 .idea/
+
+# Pretrained encoder weights fetched by scripts/fetch_weights.py
+/weights/

@@ -1,0 +1,11 @@
+# Study batch layout: Series × Slices, packed for the encoder
+
+`.claude/rules/torch.md` set the default Study batch layout to `(B, S, H, W)`, with S = Slices, before the model existed. The milestone 5 model (`docs/research/models.md` §8) encodes every Series of a Study separately and only then aggregates across Series. Its batch therefore needs a Series axis, and Studies have different numbers of Series.
+
+- **Dataset item**: one Study's chosen Series as uint8 `(N, K, H, W)`. N ≤ 8 Series are chosen one per Series Descriptor type first. K = 24 Slices are resampled uniformly over each Series. Alongside come the Series Descriptor types `(N,)` and the Training Target values and weights `(12,)` (`rsna.data.dataset`).
+- **Study batch**: uint8 `(B, N, K, H, W)`, padded with zeros to the largest N in the batch, with a Series mask `(B, N)` (True = real) and types `(B, N)`. `rsna.train.inputs.to_model_input` turns it into float on the device, the one place that conversion happens. The model returns logits `(B, 12)` in `FINDINGS` order.
+- **Inside the model**: the real Series are packed to `(M, K, H, W)`, M = real Series in the batch, and given 2.5D channels `(M, K, 3, H, W)` (Slice j with j − 1 and j + 1, edges repeated). The encoder sees them as `(M·K, 3, H, W)`. Padding Series are never encoded and are masked out of the cross-attention, so they cannot change the logits.
+
+**Considered options**: *one Series per sample* (MRNet-style Series-level training): it cannot learn which plane carries which Finding, and it needs a second aggregation stage. *Fixed N = 8 with padding through the encoder*: it encodes up to twice the Series, since most Studies have 4–6. *2.5D channels in the Dataset*: they triple the bytes per Study that the CPU workers move and that are pinned for the copy to the GPU.
+
+**Consequences**: the encoder's batch size M·K changes from step to step. With `cudnn.benchmark` on, every new shape was autotuned again (~40 s each on an A5000), so it stays off (`rsna.train.seeding`). Even with it off, cuDNN spends a few seconds on each shape's first call. That cost is bounded by the number of distinct M (at most 8 × micro-batch) per process. `torch.compile` of the encoder uses dynamic shapes for the same reason.

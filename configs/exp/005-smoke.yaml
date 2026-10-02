@@ -1,0 +1,7 @@
+# Smoke run of the training path on the Labelled-only Training Targets (milestone 5 tickets 05, 10).
+# Its AUC means nothing (58 Labelled Studies); it proves the loop runs on the real Cache.
+data:
+  targets: labelled-only
+
+model:
+  compile: false

@@ -23,7 +23,8 @@ class Paths:
 
     `raw` and `kagglehub_cache` are `None` where Z: is unreachable. `ram_cache` is the
     RAM-backed root that Cache versions are copied to for training (`rsna.data.cache`); `None`
-    outside the Training Container.
+    outside the Training Container. `weights` holds pretrained encoder weights fetched once
+    (`rsna.models.study_model.fetch_weights`); `None` where nothing trains.
     """
 
     profile: str
@@ -35,9 +36,10 @@ class Paths:
     raw: Path | None = None
     kagglehub_cache: Path | None = None
     ram_cache: Path | None = None
+    weights: Path | None = None
 
 
-_OPTIONAL = {"raw", "kagglehub_cache", "ram_cache"}
+_OPTIONAL = {"raw", "kagglehub_cache", "ram_cache", "weights"}
 _REQUIRED = {f.name for f in fields(Paths)} - _OPTIONAL - {"profile"}
 
 

@@ -4,7 +4,7 @@ Living document: current state, what is next, what is unknown. Update when state
 
 **Deadline**: final submission 2026-10-22 23:59 UTC (~5 weeks from 2026-09-16). Rules must be accepted on Kaggle by 2026-10-15.
 
-## State (2026-09-25)
+## State (2026-10-02)
 
 Done:
 - Docker Desktop working with WSL2 backend, VHDX on `D:`, GPU verified in-container (4× A5000).
@@ -20,20 +20,20 @@ Done:
 - **Milestone 1 done (2026-09-17).** Download 1 h 55 min + extraction 5 h 13 min; `download_finalize.py` put the Raw Data at `windows.raw` and the CSVs in `cache/tables`. The one walk took 17.5 min: 819 635 Slices (Kaggle's 819 640 counts the five CSVs), zero missing or extra Series. `cache/manifest.parquet` (64 MB) is now the only source of Slice paths.
 - **Milestone 3 done.** `scripts/audit_data.py` (`rsna.data.audit`) wrote the audit into `docs/experiments/000-data-audit.md` and the measured numbers replaced the README estimates. Headline: 4 407 train Studies, **only 58 Labelled**; 24 371 Series, median 5 per Study; nine Report languages (`rsna.preprocess.reports.detect_language`); Slices per Series median 30 / p95 45 / max 320; 695 KB per Slice, 569.2 GB. Test split on disk is a 3-Study placeholder.
 - **Milestone 2 done (2026-09-25).** Measured record: `docs/experiments/001-training-container.md` (clean rebuild, all five check sections, host settings); how-to in `env/docker/README.md`; decisions ADR-0006, ADR-0007. Carry forward: multi-GPU runs need `NCCL_CUMEM_ENABLE=0` from the training launcher (`docs/environment.md`); the DICOM decoders need Kaggle wheel uploads; the Container Agent commits and only the Host Agent pushes.
+- **Milestone 4 done (2026-10-01).** Cache v1 `cache/s256-mmpad-p005-995/` (ADR-0008): every one of the 24 386 Series (train + test placeholder) `ok`, 819 633 of 819 635 Slices kept (2 `decode_error`: half the declared pixel bytes), all ordered by `ImagePositionPatient`, no off-plane, duplicate or odd-geometry Slices, 53.8 GB. Built in 1 h 41 min at 94 MB/s (8 workers × 8 threads, chosen by a pilot); verifier OK. Record and runbook: `docs/experiments/002-preprocessing-pass.md`. The Prep Env and the Training Container produce identical arrays (cross-environment hash check, 25 Series). Spot-check of the real Cache still pending.
 
 Not done:
-- Preprocessing Pass not started (milestone 4, unblocked; Cache layout recommendation below).
+- Spot-check of Cache v1 by eye (`notebooks/spot-check-cache.ipynb`).
 - Derived Labels: with 58 Labelled Studies they are the main training signal, not an extension; milestone 6 needs to move ahead of or alongside the baseline.
 
-## Next steps (2026-09-25)
+## Next steps (2026-10-02)
 
 Working mode from now on: the **Container Agent** is the default agent (training, inference, code, tests, docs, commits). The **Host Agent** is used only for what the container cannot reach: running anything on `Z:` or in the Prep Env, WSL and Docker Desktop settings, and `git push`.
 
-1. **Milestone 4, Preprocessing Pass**: grill → spec → tickets, as for milestone 2. The Container Agent writes and tests the code against the Raw Data sample. The Host Agent runs the real pass in the Prep Env, because the Raw Data is only on `Z:`.
-2. **In parallel, research** (while the Preprocessing Pass runs):
+1. **Research**:
    - **Models**: which encoders and aggregation to try. This also settles the model libraries deferred in milestone 2. Flag any library with its own compiled CUDA code, since it needs a build for torch 2.10 cu128.
    - **Derived Labels**: how to derive labels from Reports in nine languages, and how to validate them on 58 Labelled Studies without overfitting (milestone 6, open question below).
-3. Then milestone 5 (baseline) and milestone 6 (Derived Labels), alongside each other.
+2. Then milestone 5 (baseline, on Cache v1 `s256-mmpad-p005-995`) and milestone 6 (Derived Labels), alongside each other.
 
 ## Milestones
 
@@ -44,7 +44,7 @@ Working mode from now on: the **Container Agent** is the default agent (training
    - Fallbacks: root + auto mode if `ubuntu` cannot write to the bind mount (not needed: `ubuntu` can write, note 001); the Host Agent with the container as a plain runtime if the Container Agent misbehaves on this Docker Desktop.
    - The Submission notebook is created with its Kaggle Runtime pinned to the original version ("Pin to original environment"), so a Kaggle Runtime update cannot change torch under a finished model, and always runs with internet off.
 3. **Data audit**: done 2026-09-17, `scripts/audit_data.py` → `docs/experiments/000-data-audit.md`.
-4. **Preprocessing Pass** (unblocked): decode → resize (start 256×256) → uint8 → `cache/`, parallel over 64 threads. **Layout: one file per Series** on the `D:` bind mount (note 001): per-Slice files would cost ~53 min of opens per epoch at ~260 files/s; per Series (~24 400 files, ~2.2 MB) is bandwidth-bound at ~6 min per full 54 GB epoch, so shards gain at most ~1.5 min. Planned for milestone 5 (decided 2026-09-25, replaces the named-volume idea in note 001): **Cache in RAM, `D:` as the master copy.** At container start the Cache version in use is copied once from `/workspace/cache` into a size-capped `tmpfs` mount (~6 min for 54 GB at 155 MB/s). Training reads only that copy (container-filesystem reads measured 6.3 GB/s cached). A lost copy is reloaded from `D:`. It fits a 256² (~52 GB) or 384² (~118 GB) Cache in the WSL VM's ~283 GB, not 512² (~210 GB). Swap is 0, so the `tmpfs` cap must leave room for NCCL and DataLoader shared memory (today's `shm_size` is 64 GB). All ranks and workers memory-map the same files, so there is one copy in RAM, not one per process. Keep one long-lived container per training session. Record as an ADR once implemented and measured. Slice paths come from `cache/manifest.parquet`; nothing walks `Z:` again. 819 635 Slices at 695 KB mean; keep every Slice (Axial p95 is 144) and let the sampler subsample. ~2–4 h.
+4. **Preprocessing Pass**: done 2026-10-01, `docs/experiments/002-preprocessing-pass.md`; Cache v1 is `cache/s256-mmpad-p005-995/` (53.8 GB, 1 h 41 min). Original plan: decode → resize (start 256×256) → uint8 → `cache/`, parallel over 64 threads. **Layout: one file per Series** on the `D:` bind mount (note 001): per-Slice files would cost ~53 min of opens per epoch at ~260 files/s; per Series (~24 400 files, ~2.2 MB) is bandwidth-bound at ~6 min per full 54 GB epoch, so shards gain at most ~1.5 min. Planned for milestone 5 (decided 2026-09-25, replaces the named-volume idea in note 001): **Cache in RAM, `D:` as the master copy.** At container start the Cache version in use is copied once from `/workspace/cache` into a size-capped `tmpfs` mount (~6 min for 54 GB at 155 MB/s). Training reads only that copy (container-filesystem reads measured 6.3 GB/s cached). A lost copy is reloaded from `D:`. It fits a 256² (~52 GB) or 384² (~118 GB) Cache in the WSL VM's ~283 GB, not 512² (~210 GB). Swap is 0, so the `tmpfs` cap must leave room for NCCL and DataLoader shared memory (today's `shm_size` is 64 GB). All ranks and workers memory-map the same files, so there is one copy in RAM, not one per process. Keep one long-lived container per training session. Record as an ADR once implemented and measured. Slice paths come from `cache/manifest.parquet`; nothing walks `Z:` again. 819 635 Slices at 695 KB mean; keep every Slice (Axial p95 is 144) and let the sampler subsample. ~2–4 h.
 5. **Baseline**: per-Series 2.5D/3D encoder → Study-level aggregation → 12 sigmoids; CV split by Study; macro AUC. Submission notebook that runs offline in < 9 h.
 6. **Derived Labels** from Reports (multilingual: en/es/tr/hr/el/de/bg/nl/fr) are the main training signal, since only 58 Studies are Labelled. Validate the rules and the model on the 58 Labelled Studies; treat them as a held-out set, not as training data, until the rules are trusted.
 7. **Iterate**: architecture, resolution, Series selection by plane/contrast, ensembling. Keep the efficiency track in mind.

@@ -1,10 +1,10 @@
 # 002 — Preprocessing Pass
 
-**Date**: 2026-10-01 →  **Config**: transform defaults (`s256-mmpad-p005-995`, ADR-0008)  **Commit**: the commit that adds this runbook (recorded in the Cache's `params.json`)
+**Date**: 2026-10-01  **Config**: transform defaults (`s256-mmpad-p005-995`, ADR-0008)  **Commit**: `b6f6229` (recorded in the Cache's `params.json`)
 
-Not an experiment: the record of building Cache v1 from the Raw Data on `Z:`. Draft: the runbook
-is filled in before the run; the Pilot and Outcome sections are filled in from what the Host
-Agent pastes back.
+Not an experiment: the record of building Cache v1 from the Raw Data on `Z:`. The runbook was
+committed before the run; the Pilot and Outcome sections come from the console output the
+developer ran it with.
 
 ## Runbook (the developer or the Host Agent, Windows PowerShell, Prep Env)
 
@@ -87,16 +87,72 @@ Only after step 4 passed and the Container Agent has written the Outcome section
 
 ## Pilot
 
+2026-10-01 10:00–10:15, commit `b6f6229`, 200 new Series per run (1 800 in total, all `ok`, 0
+failed), final line of each run in `logs/pilot.log`. The clock starts after the ~29 s of loading
+the manifest and planning tasks, so MB/s is reading and transforming only.
+
 | workers | threads | Series/s | Slices/s | MB/s |
 |---|---|---|---|---|
-| | | | | |
+| 8 | 1 | 2.41 | 82.2 | 54.7 |
+| 8 | 4 | 3.72 | 129.2 | 79.9 |
+| 8 | 8 | 3.32 | 112.8 | 91.1 |
+| 16 | 1 | 3.12 | 99.8 | 65.5 |
+| 16 | 4 | 2.80 | 122.4 | 88.8 |
+| 16 | 8 | 3.50 | 112.8 | 93.2 |
+| 32 | 1 | 3.01 | 100.1 | 68.5 |
+| 32 | 4 | 3.05 | 105.8 | 86.8 |
+| 32 | 8 | 3.53 | 123.6 | 86.4 |
 
-Chosen: — (smallest setting within ~5 % of the best MB/s).
+Threads per worker matter more than workers: one thread stays at 55–69 MB/s at any worker count
+(each worker waits on one SMB read at a time); eight threads reach 86–93 MB/s at every worker
+count, near `Z:`'s 104 MB/s sequential read, and 32 workers are no faster than 8. Series/s and
+Slices/s vary with Series size; MB/s is the comparable figure. Runs last ~1 min on different
+Series, so differences of a few MB/s are noise.
+
+Chosen: **8 workers × 8 threads**, the smallest setting within ~5 % of the best (16 × 8, 93.2 MB/s).
+Expected full run: 569 GB at ~90 MB/s ≈ 1 h 45 min.
+
+Noticed: a run whose last progress tick falls at the end logs its final line twice (16 × 1,
+32 × 1); cosmetic.
 
 ## Outcome
 
-Wall time, throughput, Series and Slices vs the manifest (819 635 Slices), status
-counts, exclusions by reason, order keys, odd geometry, Cache size on `D:`, spot-check
-(`notebooks/spot-check-cache.ipynb`) findings.
+Full run 2026-10-01 10:23–12:04 in the Prep Env, `--workers 8 --threads 8`, commit `b6f6229`,
+log `logs/preprocess.log`; verifier run straight after.
+
+| | |
+|---|---|
+| Wall time | 6 055 s (1 h 41 min) of processing + ~30 s loading the manifest and planning |
+| Throughput | 94.1 MB/s, 4.03 Series/s, 135.4 Slices/s; flat from the first 10 min to the end |
+| Series | 24 386 processed = the Series table (24 371 train + 15 test placeholder); 0 missing, 0 extra |
+| Status | `ok` 24 386; `empty` 0, `constant` 0, `failed` 0 |
+| Slices | 819 633 kept of 819 635 in the manifest |
+| Exclusions | `decode_error` 2; no `off_plane`, no `duplicate_position` |
+| Order keys | `position` 24 386 (no fallback to `InstanceNumber` or SOP) |
+| Odd geometry among kept Slices | none: no other shape, none without position, orientation or spacing |
+| Arrays vs index | 0 `ok` Series without an array, 0 shape or dtype mismatches |
+| Cache size | 53.8 GB on `D:` (`cache/s256-mmpad-p005-995/`) |
+| Verifier | verdict OK, exit 0 |
+
+The two `decode_error` Slices both hold exactly half the pixel bytes their header declares:
+
+- `train_series/…34685905030370793639196564723935583035/…39396636671446532796538574315802928348/…41947538458330624797291612781685746320.dcm`: 409 600 of 819 200 bytes.
+- `train_series/…37833587429731221455928642963031995680/…31160785238781353848727311763596115703/…66460523372602171398246641420761543626.dcm`: 173 056 of 346 112 bytes.
+
+Exactly half twice suggests 8-bit pixel data under a 16-bit header rather than truncation
+(unverified). Their Series kept every other Slice. Not worth a rerun for 2 Slices; recorded as a
+follow-up in case the hidden test set holds the same defect, where the Submission would lose
+those Slices too.
+
+The odd cases the design guards against (off-plane Slices, duplicate positions, shape mismatches,
+missing geometry tags) did not occur once in the 24 386 Series; the guards stay, since the hidden
+test set is not this download.
+
+Spot-check on the real Cache (`notebooks/spot-check-cache.ipynb`): pending.
 
 ## Conclusion
+
+Cache v1 `s256-mmpad-p005-995` is complete and verified: every Series of both splits, ordered by
+position, 53.8 GB, built in 1 h 41 min at ~90 % of `Z:`'s sequential read speed. It is the input
+for milestone 5. Threads per worker were the lever, not processes. A rerun at another resolution
+would cost the same ~1 h 45 min.

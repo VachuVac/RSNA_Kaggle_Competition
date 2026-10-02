@@ -166,10 +166,8 @@ Coronal 8 613, Axial 5 902 Series in the Cache) and one full stack per plane.
   much less detail; a fixed-millimetre crop at training time (possible from the recorded
   geometry) would recover it.
 - Order is by position along the Slice normal in patient coordinates, so in anatomical terms a
-  Sagittal stack runs medial→lateral in one knee and lateral→medial in the other. Not a defect,
-  but the Findings separate Medial from Lateral (Meniscus, OA), so the model needs the knee's
-  laterality (e.g. from the `ImagePositionPatient` sign, `docs/research/preprocessing-pass.md`)
-  rather than flip augmentation, which would swap the compartments (`docs/research/models.md` §8).
+  Sagittal stack runs medial→lateral in one knee and lateral→medial in the other. Not a defect;
+  the model must not assume a direction (flip augmentation along S, or laterality as an input).
 
 ## Conclusion
 

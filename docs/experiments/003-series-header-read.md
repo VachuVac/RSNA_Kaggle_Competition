@@ -131,6 +131,17 @@ Alignment with patient left–right (|cosine| with patient x):
 | Sagittal | columns | 9 871 | 0 | 0.032 | 0.000 | 0.000 |
 | Sagittal | normal | 9 871 | 9 871 | 0.992 | 0.942 | 0.756 |
 
+## CV folds on the real tables (ticket 04)
+
+`rsna.data.tables.assign_folds(study_table, headers, seed)`, 2026-10-02, on `train.csv` and
+`cache/series_headers.parquet`. Grouping is by `PatientID`; with one Study per patient the groups
+came out as single Studies, so the folds are Study-level groups. Seeds 0 and 1 give the same counts:
+
+| fold | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Studies | 882 | 882 | 881 | 881 | 881 |
+| Labelled Studies | 12 | 12 | 12 | 11 | 11 |
+
 ## Conclusion
 
 1. **Folds are grouped by Study.** Every Study has its own `PatientID`, so no patient is seen

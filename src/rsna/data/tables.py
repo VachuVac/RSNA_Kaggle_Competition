@@ -4,11 +4,13 @@ Owns how `train.csv` (Study table: Report and the twelve Findings) and `train_se
 `test_series.csv` (Series table, both splits joined with a `split` column), `test.csv` (the test
 Studies a Submission needs a row for) and the header of `sample_submission.csv` are read, with
 identifiers as strings. Every other module takes the returned
-DataFrames; nothing else reads those CSVs. CV folds will live here too.
+DataFrames; nothing else reads those CSVs. CV folds live here too: `assign_folds` rebuilds them
+from the Study table, the Series header table and a seed, so they are never stored as data.
 """
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 STUDY_FILE = "train.csv"
@@ -21,6 +23,7 @@ FINDINGS = (
     "ACL", "MCL", "Medial Meniscus", "Lateral Meniscus", "Medial OA", "Lateral OA",
     "PF OA", "Effusion", "Synovitis", "Baker's", "Contusion", "Fracture",
 )  # fmt: skip
+N_FOLDS = 5
 PLANES = ("Sagittal", "Coronal", "Axial")  # the Series Descriptor's Anatomical_Plane values
 
 
@@ -109,3 +112,60 @@ def load_series_table(tables: Path) -> pd.DataFrame:
         frame.insert(0, "split", split)
         frames.append(frame)
     return pd.concat(frames, ignore_index=True)
+
+
+def assign_folds(study_table: pd.DataFrame, headers: pd.DataFrame, seed: int) -> pd.DataFrame:
+    """Deterministic `N_FOLDS`-fold assignment of the train Studies, grouped by patient.
+
+    `study_table` is what `load_study_table` returns; only its Study UIDs and which Studies are
+    Labelled are read, never a Training Target, so OOF scores stay comparable across label
+    versions. `headers` is the Series header table (`rsna.preprocess.series_headers`), of which
+    `StudyInstanceUID` and `PatientID` are read; rows of other Studies are ignored. All Studies of
+    one patient share a fold, which is plain Study grouping when every patient has one Study.
+    Labelled Studies are spread first so their count per fold differs by at most one (as far as
+    patient groups allow), then the rest so fold sizes are as even as the groups allow. The same
+    Studies, patients and `seed` give the same folds whatever the row order.
+
+    Returns:
+        One row per Study of `study_table`, in its order: `StudyInstanceUID`, `fold` (0-based int).
+
+    Raises:
+        ValueError: `headers` covers none of the Studies (a missing header table would otherwise
+            silently mean Study grouping), or some Study has no `PatientID` or more than one.
+    """
+    studies = study_table["StudyInstanceUID"]
+    header_rows = headers.loc[headers["StudyInstanceUID"].isin(studies), ["StudyInstanceUID", "PatientID"]]
+    if header_rows.empty:
+        raise ValueError(
+            "the Series header table holds none of the train Studies; read it before assigning folds"
+        )
+    patient_ids = header_rows.dropna().drop_duplicates().groupby("StudyInstanceUID")["PatientID"].agg(list)
+    missing = sorted(set(studies) - set(patient_ids.index))
+    if missing:
+        raise ValueError(f"no PatientID in the header table for {len(missing)} Studies: {missing[:5]}")
+    ambiguous = sorted(patient_ids.index[patient_ids.str.len() > 1])
+    if ambiguous:
+        raise ValueError(f"{len(ambiguous)} Studies carry more than one PatientID: {ambiguous[:5]}")
+
+    patient = patient_ids.str[0]
+    labelled = labelled_studies(study_table)
+    groups = pd.DataFrame({"patient": patient, "labelled": patient.index.isin(list(labelled))})
+    groups = groups.groupby("patient").agg(size=("labelled", "size"), labelled=("labelled", "sum"))
+    # Sorting before the permutation makes the result independent of input row order.
+    groups = groups.sort_index().iloc[np.random.default_rng(seed).permutation(len(groups))]
+    groups = groups.sort_values(["labelled", "size"], ascending=False, kind="stable")
+
+    labelled_per_fold = [0] * N_FOLDS
+    size_per_fold = [0] * N_FOLDS
+    fold_of_patient = {}
+    for patient_id, size, n_labelled in groups[["size", "labelled"]].itertuples():
+        if n_labelled:
+            fold = min(range(N_FOLDS), key=lambda k: (labelled_per_fold[k], size_per_fold[k], k))
+        else:
+            fold = min(range(N_FOLDS), key=lambda k: (size_per_fold[k], k))
+        labelled_per_fold[fold] += n_labelled
+        size_per_fold[fold] += size
+        fold_of_patient[patient_id] = fold
+    return pd.DataFrame(
+        {"StudyInstanceUID": studies.to_numpy(), "fold": studies.map(patient).map(fold_of_patient).to_numpy()}
+    )

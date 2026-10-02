@@ -8,6 +8,10 @@ Vocabulary for the RSNA Knee Abnormality Detection project. Glossary only; decis
 One patient's knee MRI session, identified by `StudyInstanceUID`. The unit of prediction and of every row in `train.csv` / `submission.csv`.
 _Avoid_: exam, scan, case, patient
 
+**Patient**:
+The person a Study belongs to, identified by the `PatientID` header tag (Series header table). Only CV folds use it: all Studies of one Patient share a fold. Never a synonym for Study.
+_Avoid_: subject
+
 **Series**:
 One MRI acquisition within a Study, identified by `SeriesInstanceUID`; a stack of Slices with one plane and one contrast.
 _Avoid_: sequence, volume, scan

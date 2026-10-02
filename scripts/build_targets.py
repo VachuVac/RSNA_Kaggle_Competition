@@ -7,7 +7,7 @@ Run in the Training Container or the Prep Env:
 Reads `train.csv` from the profile's `tables` and writes `<cache>/targets/labelled-only.parquet`
 through `rsna.data.targets` (validated, atomic, immutable: rerunning with an unchanged `train.csv`
 is a no-op). Prints the path, the row count and the Studies with any weight 1. Exits 2 when
-`train.csv` is absent.
+`train.csv` is absent, 1 when the stored version differs from what `train.csv` now gives.
 """
 
 import argparse
@@ -36,7 +36,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     targets = labelled_only_targets(study_table)
-    path = write_targets(targets, paths.cache, LABELLED_ONLY, study_table)
+    try:
+        path = write_targets(targets, paths.cache, LABELLED_ONLY, study_table)
+    except FileExistsError as exc:
+        print(f"{exc}; train.csv changed since it was built, so name a new version", file=sys.stderr)
+        return 1
     print(f"wrote {path}: {len(targets)} Studies, {len(trained_studies(targets))} with weight > 0")
     return 0
 

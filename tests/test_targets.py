@@ -6,6 +6,7 @@ from rsna.data.tables import FINDINGS
 from rsna.data.targets import (
     LABELLED_ONLY,
     WEIGHT_COLUMNS,
+    derived_source,
     labelled_only_targets,
     load_targets,
     trained_studies,
@@ -56,6 +57,10 @@ def test_trained_studies_leave_out_studies_whose_weights_are_all_0(studies):
     assert trained_studies(labelled_only_targets(studies)) == {"1.1", "1.2"}
 
 
+def test_derived_source_names_its_version():
+    assert derived_source("v0") == "derived:v0"
+
+
 def test_trained_studies_leave_out_held_out_studies(studies):
     assert trained_studies(labelled_only_targets(studies), held_out={"1.2"}) == {"1.1"}
 
@@ -64,7 +69,7 @@ def test_soft_derived_targets_are_valid(studies):
     targets = labelled_only_targets(studies)
     targets.loc[targets["source"] == "none", list(FINDINGS)] = 0.7
     targets.loc[targets["source"] == "none", list(WEIGHT_COLUMNS)] = 0.5
-    targets.loc[targets["source"] == "none", "source"] = "derived:v0"
+    targets.loc[targets["source"] == "none", "source"] = derived_source("v0")
 
     validate_targets(targets, studies)
 
@@ -172,8 +177,18 @@ def test_writer_refuses_a_malformed_table(tmp_path, studies):
 def test_rewriting_a_version_with_the_same_table_is_allowed(tmp_path, studies):
     targets = labelled_only_targets(studies)
 
-    write_targets(targets, tmp_path, LABELLED_ONLY, studies)
-    write_targets(targets, tmp_path, LABELLED_ONLY, studies)
+    first = write_targets(targets, tmp_path, LABELLED_ONLY, studies)
+    again = write_targets(targets, tmp_path, LABELLED_ONLY, studies)
+
+    assert again == first
+
+
+def test_rewriting_a_version_with_equal_values_of_another_dtype_is_allowed(tmp_path, studies):
+    targets = labelled_only_targets(studies)
+    write_targets(targets, tmp_path, "v0", studies)
+    as_ints = targets.astype({column: int for column in WEIGHT_COLUMNS})
+
+    write_targets(as_ints, tmp_path, "v0", studies)
 
 
 def test_rewriting_a_version_with_a_different_table_is_refused(tmp_path, studies):

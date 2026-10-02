@@ -36,7 +36,7 @@ A 0/1 value for a Finding produced from a Report rather than by annotation.
 _Avoid_: pseudo-label, silver label
 
 **Training Target**:
-The per-Finding value in [0, 1] and weight a Study is trained against: from the annotation for a Labelled Study, from Derived Labels for a Report-only Study. A weight of 0 means the Finding is not trained on for that Study.
+The per-Finding value in [0, 1] and weight a Study is trained against: from the annotation for a Labelled Study, from Derived Labels for a Report-only Study. A weight of 0 means the Finding is not trained on for that Study. A Study with neither (a Report-only Study before any Derived Label exists) has every weight 0. One named, immutable version of the whole set is what a config refers to.
 _Avoid_: label (keep it for the 0/1 value), target table, y
 
 **Series Descriptor**:

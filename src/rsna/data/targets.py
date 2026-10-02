@@ -1,4 +1,4 @@
-"""Training Targets: the one table milestones 5 (training) and 6 (Derived Labels) meet at.
+"""Training Targets: what training reads and Derived Labels are written as, in named versions.
 
 Owns the table's schema, its validation, the named versions stored under `<cache>/targets/`
 and the Labelled-only version built from `train.csv`. A version is one row per train Study:
@@ -7,8 +7,8 @@ column per Finding (`"<Finding> weight"`), values and weights in [0, 1]. A weigh
 Finding is not trained on for that Study. `source` is `annotation`, `derived:<version>`, or
 `none` for a Study with no target at all (every weight 0).
 
-Milestone 6 writes a Derived Label version with `write_targets`; training loads the version its
-config names with `load_targets`. Both validate against the Study table, so a malformed table
+A Derived Label version is written with `write_targets`; training loads the version its config
+names with `load_targets`. Both validate against the Study table, so a malformed table
 fails before epoch 1. Torch-free: the Prep Env may build versions too.
 """
 
@@ -67,14 +67,14 @@ def validate_targets(targets: pd.DataFrame, study_table: pd.DataFrame) -> None:
     studies = targets["StudyInstanceUID"].astype(str)
     duplicated = studies[studies.duplicated()].unique()
     if len(duplicated):
-        raise ValueError(f"Training Targets have more than one row for Studies {_quote(duplicated)}")
+        raise ValueError(f"Training Targets have more than one row for Studies {_abbreviate(duplicated)}")
     train = set(study_table["StudyInstanceUID"].astype(str))
     absent = sorted(train - set(studies))
     if absent:
-        raise ValueError(f"Training Targets are missing {len(absent)} train Studies: {_quote(absent)}")
+        raise ValueError(f"Training Targets are missing {len(absent)} train Studies: {_abbreviate(absent)}")
     unknown = sorted(set(studies) - train)
     if unknown:
-        raise ValueError(f"Training Targets have {len(unknown)} unknown Studies: {_quote(unknown)}")
+        raise ValueError(f"Training Targets have {len(unknown)} unknown Studies: {_abbreviate(unknown)}")
 
     for kind, columns in (("values", FINDINGS), ("weights", WEIGHT_COLUMNS)):
         numbers = targets[list(columns)].apply(pd.to_numeric, errors="coerce")
@@ -82,7 +82,7 @@ def validate_targets(targets: pd.DataFrame, study_table: pd.DataFrame) -> None:
         if bad.any(axis=None):
             raise ValueError(
                 f"Training Targets have {kind} outside [0, 1] (or missing) in columns "
-                f"{[c for c in columns if bad[c].any()]} for Studies {_quote(studies[bad.any(axis=1)])}"
+                f"{[c for c in columns if bad[c].any()]} for Studies {_abbreviate(studies[bad.any(axis=1)])}"
             )
 
     sources = targets["source"].astype(str)
@@ -92,21 +92,25 @@ def validate_targets(targets: pd.DataFrame, study_table: pd.DataFrame) -> None:
             f"Training Targets have source values {bad_sources}; expected "
             f"'{SOURCE_ANNOTATION}', '{SOURCE_NONE}' or '{DERIVED_PREFIX}<version>'"
         )
-    weighted_none = (sources == SOURCE_NONE) & targets[list(WEIGHT_COLUMNS)].gt(0).any(axis=1)
+    weighted_none = (sources == SOURCE_NONE) & _weighted(targets)
     if weighted_none.any():
         raise ValueError(
             f"Training Targets with source '{SOURCE_NONE}' carry a weight > 0 for Studies "
-            f"{_quote(studies[weighted_none])}"
+            f"{_abbreviate(studies[weighted_none])}"
         )
+
+
+def derived_source(version: str) -> str:
+    """The `source` value of a row whose targets come from Derived Label version `version`."""
+    return f"{DERIVED_PREFIX}{version}"
 
 
 def trained_studies(targets: pd.DataFrame, held_out: Iterable[str] = ()) -> set[str]:
     """Studies that contribute a gradient: some weight > 0, and not in `held_out`.
 
-    `held_out` is for holding the Labelled Studies out as an external check (spec story 6).
+    `held_out` holds Studies out of training, e.g. the Labelled Studies kept as an external check.
     """
-    weighted = targets[list(WEIGHT_COLUMNS)].gt(0).any(axis=1)
-    return set(targets.loc[weighted, "StudyInstanceUID"]) - set(held_out)
+    return set(targets.loc[_weighted(targets), "StudyInstanceUID"]) - set(held_out)
 
 
 def targets_path(cache: Path, name: str) -> Path:
@@ -123,7 +127,7 @@ def targets_path(cache: Path, name: str) -> Path:
 def write_targets(targets: pd.DataFrame, cache: Path, name: str, study_table: pd.DataFrame) -> Path:
     """Validate `targets` and store it as version `name` under `cache`; return the file path.
 
-    The interface milestone 6 writes Derived Label versions through. The file is written under
+    The interface Derived Label versions are written through. The file is written under
     a temporary name and renamed. A version is immutable: rewriting it with an equal table is a
     no-op, with a different one is refused, so a config naming a version always means one table.
 
@@ -135,7 +139,7 @@ def write_targets(targets: pd.DataFrame, cache: Path, name: str, study_table: pd
     validate_targets(targets, study_table)
     table = targets[list(COLUMNS)].reset_index(drop=True)
     if path.exists():
-        if pd.read_parquet(path).equals(table):
+        if _equal(pd.read_parquet(path), table):
             return path
         raise FileExistsError(f"Training Target version {name!r} already exists with other contents: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +166,20 @@ def load_targets(cache: Path, name: str, study_table: pd.DataFrame) -> pd.DataFr
     return targets
 
 
-def _quote(studies: Iterable[str]) -> str:
+def _weighted(targets: pd.DataFrame) -> pd.Series:
+    return targets[list(WEIGHT_COLUMNS)].gt(0).any(axis=1)
+
+
+def _equal(stored: pd.DataFrame, table: pd.DataFrame) -> bool:
+    # Equal values whatever the dtypes: an int weight column or another string dtype is one table.
+    try:
+        pd.testing.assert_frame_equal(stored, table, check_dtype=False, check_column_type=False)
+    except AssertionError:
+        return False
+    return True
+
+
+def _abbreviate(studies: Iterable[str]) -> str:
     studies = list(studies)
     more = f" and {len(studies) - _SHOWN} more" if len(studies) > _SHOWN else ""
     return f"{studies[:_SHOWN]}{more}"

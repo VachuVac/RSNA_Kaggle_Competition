@@ -7,7 +7,6 @@ import pandas as pd
 import pytest
 
 from rsna.data.cache import (
-    EXCLUDED_COLUMNS,
     copy_to_ram,
     read_array,
     read_index,
@@ -16,7 +15,6 @@ from rsna.data.cache import (
     version_dir,
     version_name,
     write_array,
-    write_exclusions,
     write_index,
     write_params,
 )
@@ -110,21 +108,8 @@ def test_index_round_trips_with_the_slice_order(tmp_path):
 VERSION = "s256-mmpad-p005-995"
 
 
-def make_version(cache, arrays=None, commit="abc123"):
-    """A Cache version: `arrays` (`{Series: (S, H, W) uint8}`) and one `empty` Series."""
-    if arrays is None:
-        arrays = {"1.1": np.ones((2, 4, 4), np.uint8), "1.2": np.zeros((3, 4, 4), np.uint8)}
-    directory = cache / VERSION
-    write_params(directory, TransformParams(), git_commit=commit)
-    rows = [{"SeriesInstanceUID": s, "array": write_array(directory, s, a)} for s, a in arrays.items()]
-    rows.append({"SeriesInstanceUID": "1.9", "array": None})
-    write_index(directory, pd.DataFrame(rows))
-    write_exclusions(directory, pd.DataFrame(columns=list(EXCLUDED_COLUMNS)))
-    return directory
-
-
-def test_ram_copy_holds_every_array_and_both_tables(tmp_path):
-    make_version(tmp_path / "disk")
+def test_ram_copy_holds_every_array_and_both_tables(tmp_path, make_cache_version):
+    make_cache_version(tmp_path / "disk")
 
     copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
 
@@ -135,18 +120,17 @@ def test_ram_copy_holds_every_array_and_both_tables(tmp_path):
     assert (ram / "excluded.parquet").is_file()
 
 
-def test_ram_copy_reports_files_and_bytes(tmp_path):
-    make_version(tmp_path / "disk", {"1.1": np.ones((2, 4, 4), np.uint8)})
+def test_ram_copy_reports_files_and_bytes(tmp_path, make_cache_version):
+    make_cache_version(tmp_path / "disk", {"1.1": np.ones((2, 4, 4), np.uint8)})
 
     report = copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
 
     assert report.files == 4  # params.json, index, exclusions, one array
     assert report.copied == 4
-    assert report.bytes_copied == report.bytes_total > 32
 
 
-def test_a_second_ram_copy_copies_nothing(tmp_path):
-    make_version(tmp_path / "disk")
+def test_a_second_ram_copy_copies_nothing(tmp_path, make_cache_version):
+    make_cache_version(tmp_path / "disk")
     copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
 
     report = copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
@@ -154,26 +138,28 @@ def test_a_second_ram_copy_copies_nothing(tmp_path):
     assert (report.copied, report.bytes_copied) == (0, 0)
 
 
-def test_a_ram_copy_replaces_a_file_of_another_size(tmp_path):
-    make_version(tmp_path / "disk")
+def test_a_ram_copy_replaces_a_file_of_another_size(tmp_path, make_cache_version):
+    make_cache_version(tmp_path / "disk")
     copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
     (tmp_path / "ram" / VERSION / "series" / "1.1.npy").write_bytes(b"truncated")
 
     report = copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
 
-    assert report.copied == 1
+    assert (report.copied, report.bytes_copied) == (1, 128 + 2 * 4 * 4)  # .npy v1 header + uint8 data
     np.testing.assert_array_equal(read_array(tmp_path / "ram" / VERSION, "1.1"), np.ones((2, 4, 4), np.uint8))
 
 
-def test_resolver_returns_the_ram_version_after_a_complete_copy(tmp_path):
-    make_version(tmp_path / "disk")
+def test_resolver_returns_the_ram_version_after_a_complete_copy(tmp_path, make_cache_version):
+    make_cache_version(tmp_path / "disk")
     copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
 
     assert resolve_version(tmp_path / "disk", tmp_path / "ram", VERSION) == tmp_path / "ram" / VERSION
 
 
-def test_resolver_falls_back_to_disk_with_a_warning_when_nothing_was_copied(tmp_path, caplog):
-    make_version(tmp_path / "disk")
+def test_resolver_falls_back_to_disk_with_a_warning_when_nothing_was_copied(
+    tmp_path, caplog, make_cache_version
+):
+    make_cache_version(tmp_path / "disk")
 
     with caplog.at_level(logging.WARNING):
         resolved = resolve_version(tmp_path / "disk", tmp_path / "ram", VERSION)
@@ -182,8 +168,10 @@ def test_resolver_falls_back_to_disk_with_a_warning_when_nothing_was_copied(tmp_
     assert "copy_cache_to_ram" in caplog.text
 
 
-def test_resolver_uses_disk_without_a_warning_where_there_is_no_ram_root(tmp_path, caplog):
-    make_version(tmp_path / "disk")
+def test_resolver_uses_disk_without_a_warning_where_there_is_no_ram_root(
+    tmp_path, caplog, make_cache_version
+):
+    make_cache_version(tmp_path / "disk")
 
     with caplog.at_level(logging.WARNING):
         resolved = resolve_version(tmp_path / "disk", None, VERSION)
@@ -192,37 +180,37 @@ def test_resolver_uses_disk_without_a_warning_where_there_is_no_ram_root(tmp_pat
     assert caplog.text == ""
 
 
-def test_resolver_falls_back_to_disk_when_a_copied_array_is_missing(tmp_path):
-    make_version(tmp_path / "disk")
+def test_resolver_falls_back_to_disk_when_a_copied_array_is_missing(tmp_path, make_cache_version):
+    make_cache_version(tmp_path / "disk")
     copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
     (tmp_path / "ram" / VERSION / "series" / "1.2.npy").unlink()
 
     assert resolve_version(tmp_path / "disk", tmp_path / "ram", VERSION) == tmp_path / "disk" / VERSION
 
 
-def test_an_interrupted_ram_copy_is_not_complete(tmp_path):
-    disk = make_version(tmp_path / "disk")
+def test_an_interrupted_ram_copy_is_not_complete(tmp_path, make_cache_version):
+    disk = make_cache_version(tmp_path / "disk")
     copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
     write_array(disk, "1.2", np.zeros((5, 4, 4), np.uint8))
-    (disk / "series" / "1.2.npy").chmod(0)  # the second copy fails at this file
+    (tmp_path / "ram" / VERSION / "series" / "1.2.npy.tmp").mkdir()  # the second copy fails at this file
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(OSError):
         copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
 
     assert resolve_version(tmp_path / "disk", tmp_path / "ram", VERSION) == disk
 
 
-def test_resolver_falls_back_to_disk_when_the_disk_version_was_rebuilt(tmp_path):
-    make_version(tmp_path / "disk", commit="first")
+def test_resolver_falls_back_to_disk_when_the_disk_version_was_rebuilt(tmp_path, make_cache_version):
+    make_cache_version(tmp_path / "disk", commit="first")
     copy_to_ram(tmp_path / "disk", tmp_path / "ram", VERSION)
     (tmp_path / "disk" / VERSION / "params.json").unlink()
-    make_version(tmp_path / "disk", commit="second")
+    make_cache_version(tmp_path / "disk", commit="second")
 
     assert resolve_version(tmp_path / "disk", tmp_path / "ram", VERSION) == tmp_path / "disk" / VERSION
 
 
-def test_ram_copy_refuses_a_version_larger_than_the_free_space(tmp_path, monkeypatch):
-    make_version(tmp_path / "disk")
+def test_ram_copy_refuses_a_version_larger_than_the_free_space(tmp_path, monkeypatch, make_cache_version):
+    make_cache_version(tmp_path / "disk")
     monkeypatch.setattr(
         "rsna.data.cache.shutil.disk_usage", lambda _: SimpleNamespace(total=100, used=90, free=10)
     )

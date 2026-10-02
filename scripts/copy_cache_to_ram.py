@@ -8,8 +8,8 @@ the Training Container, from the repo root:
     python scripts/copy_cache_to_ram.py                      # Cache v1, s256-mmpad-p005-995
     python scripts/copy_cache_to_ram.py --measure-read       # then time one read of the copy
 
-Prints the files and GB copied, the time and the rate. `--measure-read` reads every array of the
-version training would use once and prints its read rate (the first read after a copy is from RAM).
+Prints the files and GB copied, the time and the rate. `--measure-read` then reads every array of
+the version training would use (`resolve_version`) once through the memory map and prints the rate.
 Exits 2 when the profile has no RAM root.
 """
 
@@ -19,11 +19,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from rsna.config import DEFAULT_PATHS_YAML, load_paths
-from rsna.data.cache import copy_to_ram, read_index, resolve_version, version_name
-from rsna.data.transform import TransformParams
+import numpy as np
 
-CHUNK = 16 * 1024 * 1024
+from rsna.config import DEFAULT_PATHS_YAML, load_paths
+from rsna.data.cache import copy_to_ram, read_array, read_index, resolve_version, version_name
+from rsna.data.transform import TransformParams
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -56,25 +56,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.measure_read:
         directory = resolve_version(paths.cache, paths.ram_cache, args.version)
-        files = [directory / rel for rel in read_index(directory)["array"].dropna()]
+        index = read_index(directory)
+        series = index.loc[index["array"].notna(), "SeriesInstanceUID"].tolist()
         start = time.perf_counter()
         with ThreadPoolExecutor(args.threads) as pool:
-            total = sum(pool.map(read_all, files))
+            total = sum(pool.map(lambda uid: np.array(read_array(directory, uid)).nbytes, series))
         seconds = time.perf_counter() - start
         print(
-            f"read {len(files)} arrays, {total / 1e9:.2f} GB from {directory} "
+            f"read {len(series)} arrays, {total / 1e9:.2f} GB from {directory} "
             f"in {seconds:.1f} s ({total / 1e9 / max(seconds, 1e-9):.2f} GB/s)"
         )
     return 0
-
-
-def read_all(path: Path) -> int:
-    """Read `path` to the end; returns its bytes."""
-    total = 0
-    with path.open("rb", buffering=0) as f:
-        while chunk := f.read(CHUNK):
-            total += len(chunk)
-    return total
 
 
 if __name__ == "__main__":

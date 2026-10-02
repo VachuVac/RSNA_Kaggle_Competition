@@ -9,7 +9,10 @@ import pytest
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import MRImageStorage, generate_uid
 
+from rsna.data.cache import EXCLUDED_COLUMNS, write_array, write_exclusions, write_params
+from rsna.data.cache import write_index as write_cache_index
 from rsna.data.raw import SLICE_SUFFIX, SPLIT_DIRS, slice_path
+from rsna.data.transform import TransformParams
 from rsna.preprocess.raw_sample import INDEX_COLUMNS, write_index
 
 PATHS_YAML = """
@@ -105,6 +108,7 @@ synthetic:
   tables: '{(tmp_path / "cache" / "tables").as_posix()}'
   checkpoints: '{(tmp_path / "checkpoints").as_posix()}'
   submissions: '{(tmp_path / "submissions").as_posix()}'
+  ram_cache: '{(tmp_path / "ram").as_posix()}'
 """,
         encoding="utf8",
     )
@@ -142,3 +146,30 @@ def write_raw_sample(sample: Path, series: dict[tuple[str, str, str], list[int]]
 @pytest.fixture
 def make_raw_sample():
     return write_raw_sample
+
+
+CACHE_VERSION = "s256-mmpad-p005-995"
+
+
+def write_cache_version(
+    cache: Path, arrays: dict[str, np.ndarray] | None = None, commit: str = "abc123"
+) -> Path:
+    """Write Cache version `CACHE_VERSION` under `cache` and return its directory.
+
+    It holds `arrays` (`{Series: (S, H, W) uint8}`; default: a (2, 4, 4) array of ones as `1.1`
+    and a (3, 4, 4) array of zeros as `1.2`) plus one `empty` Series, `1.9`.
+    """
+    if arrays is None:
+        arrays = {"1.1": np.ones((2, 4, 4), np.uint8), "1.2": np.zeros((3, 4, 4), np.uint8)}
+    directory = cache / CACHE_VERSION
+    write_params(directory, TransformParams(), git_commit=commit)
+    rows = [{"SeriesInstanceUID": s, "array": write_array(directory, s, a)} for s, a in arrays.items()]
+    rows.append({"SeriesInstanceUID": "1.9", "array": None})
+    write_cache_index(directory, pd.DataFrame(rows))
+    write_exclusions(directory, pd.DataFrame(columns=list(EXCLUDED_COLUMNS)))
+    return directory
+
+
+@pytest.fixture
+def make_cache_version():
+    return write_cache_version

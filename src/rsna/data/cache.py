@@ -8,13 +8,10 @@ temporary name and renamed, so an interrupted write never looks finished), `inde
 (one row per Series), `excluded.parquet` (one row per excluded Slice) and
 `records/<SeriesInstanceUID>.json` (one finished Series' index row and exclusions, written after
 its array, so a resumed Preprocessing Pass knows what is done and can rebuild both tables).
-Training memory-maps the arrays (`read_array`); nothing else knows the layout. Torch-free: the
-Prep Env writes the Cache.
-
-Cache in RAM: the `D:` Cache root is the master copy. In the Training Container one version is
-copied into a RAM-backed root (`copy_to_ram`, `ram_cache` in `configs/paths.yaml`) so epochs
-read from RAM, not from the bind mount; `resolve_version` returns that copy when it is complete
-and the `D:` version otherwise, so a missing copy slows a run but never stops it.
+Training memory-maps the arrays (`read_array`) from the directory `resolve_version` returns:
+the Cache in RAM (a copy of one version in the RAM root, `ram_cache` in `configs/paths.yaml`,
+made by `copy_to_ram`) when it is complete, else the Cache root on disk, which stays the master
+copy. Nothing else knows the layout. Torch-free: the Prep Env writes the Cache.
 """
 
 import json
@@ -222,18 +219,18 @@ def copy_to_ram(cache: Path, ram_cache: Path, version: str, threads: int = 4) ->
 
     Idempotent: copies only `params.json`, the two tables and the index's arrays that are
     missing in RAM or differ in size, each under a temporary name then renamed. The completion
-    marker is removed first and written last, after every file is checked against the `D:`
-    size, so an interrupted copy is never taken for a complete one (`resolve_version`).
-    Stats every file of the version on `D:` (~24 400 for Cache v1).
+    marker is removed first and written last, after every file is checked against its size
+    under `cache`, so an interrupted copy is never taken for a complete one (`resolve_version`).
+    Stats every file of the version under `cache` (~24 400 for Cache v1).
 
     Raises:
-        FileNotFoundError: a file the index or the version names is missing on `D:`.
+        FileNotFoundError: a file the index or the version names is missing under `cache`.
         OSError: the bytes still to copy exceed the free space of `ram_cache`.
     """
     source, target = cache / version, ram_cache / version
     sizes = {rel: (source / rel).stat().st_size for rel in _version_files(source)}
-    todo = [rel for rel, size in sizes.items() if _size(target / rel) != size]
-    needed = sum(sizes[rel] for rel in todo)
+    to_copy = _differing(target, sizes)
+    needed = sum(sizes[rel] for rel in to_copy)
     target.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(target).free
     if needed > free:
@@ -246,49 +243,52 @@ def copy_to_ram(cache: Path, ram_cache: Path, version: str, threads: int = 4) ->
         _write_atomically(target / rel, lambda tmp: shutil.copyfile(source / rel, tmp))
 
     with ThreadPoolExecutor(threads) as pool:
-        list(pool.map(copy, todo))
-    wrong = [rel for rel, size in sizes.items() if _size(target / rel) != size]
-    if wrong:
-        raise OSError(f"{len(wrong)} files of {version} differ in size after the copy, e.g. {wrong[0]}")
+        list(pool.map(copy, to_copy))
+    still_differing = _differing(target, sizes)
+    if still_differing:
+        raise OSError(
+            f"{len(still_differing)} files of {version} differ in size after the copy, "
+            f"e.g. {still_differing[0]}"
+        )
     marker = {"source": source.as_posix(), "params": read_params(source), "files": sizes}
     _write_atomically(
         target / RAM_COPY_MARKER, lambda tmp: tmp.write_text(json.dumps(marker), encoding="utf8")
     )
-    return RamCopyReport(len(sizes), len(todo), sum(sizes.values()), needed)
+    return RamCopyReport(len(sizes), len(to_copy), sum(sizes.values()), needed)
 
 
 def resolve_version(cache: Path, ram_cache: Path | None, version: str) -> Path:
     """The directory training reads the Cache version `version` from.
 
-    The RAM copy under `ram_cache` when `copy_to_ram` completed it for the version now on `D:`
-    (same `params.json` and index size) and every copied file is present at its size;
-    otherwise the `D:` version under `cache`, with a warning logged unless `ram_cache` is
-    `None` (no RAM root in this profile).
+    The copy under the RAM root `ram_cache` when `copy_to_ram` completed it for the version now
+    under the Cache root `cache` (same `params.json` and index size) and every copied file is
+    present at its size; otherwise the version under `cache`, with a warning logged unless
+    `ram_cache` is `None` (no RAM root in this profile).
     """
     disk = cache / version
     if ram_cache is None:
         return disk
     ram = ram_cache / version
-    problem = _ram_copy_problem(disk, ram)
-    if problem is None:
+    why_not = _why_ram_copy_unusable(disk, ram)
+    if why_not is None:
         return ram
     log.warning(
-        "reading Cache %s from %s, not RAM: %s; run scripts/copy_cache_to_ram.py", version, cache, problem
+        "reading Cache %s from %s, not RAM: %s; run scripts/copy_cache_to_ram.py", version, cache, why_not
     )
     return disk
 
 
-def _ram_copy_problem(disk: Path, ram: Path) -> str | None:
+def _why_ram_copy_unusable(disk: Path, ram: Path) -> str | None:
     try:
         marker = json.loads((ram / RAM_COPY_MARKER).read_text(encoding="utf8"))
     except FileNotFoundError:
         return "the RAM copy is not complete (no marker)"
     try:
         if marker["params"] != read_params(disk) or marker["files"][INDEX_FILE] != _size(disk / INDEX_FILE):
-            return "the version on D: changed since the copy"
+            return f"{disk} changed since the copy"
     except FileNotFoundError:
-        return "the version on D: has no params.json"
-    missing = [rel for rel, size in marker["files"].items() if _size(ram / rel) != size]
+        return f"{disk} has no params.json"
+    missing = _differing(ram, marker["files"])
     if missing:
         return f"{len(missing)} copied files are missing or changed, e.g. {missing[0]}"
     return None
@@ -298,6 +298,11 @@ def _version_files(directory: Path) -> list[str]:
     # The files training reads, from the index: the records/ directory is for resuming a pass only.
     arrays = read_index(directory)["array"].dropna().tolist()
     return [PARAMS_FILE, INDEX_FILE, EXCLUDED_FILE, *arrays]
+
+
+def _differing(directory: Path, sizes: dict[str, int]) -> list[str]:
+    # Relative paths in `sizes` that are missing under `directory` or have another size.
+    return [rel for rel, size in sizes.items() if _size(directory / rel) != size]
 
 
 def _size(path: Path) -> int | None:

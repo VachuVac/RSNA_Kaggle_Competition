@@ -105,4 +105,44 @@ The commit from step 1, the exit code, and `logs\series-headers.log`: the `wrote
 
 ## Outcome on `Z:` (ticket 02)
 
-Pending.
+Run 2026-10-02 13:15–13:28 by the developer in the Prep Env, commit `4134511`, 32 threads, exit 0.
+The table is `cache/series_headers.parquet`; the console output is in `logs/series-headers.log`.
+
+| | |
+|---|---|
+| Wall time | 757 s (12.6 min) for 24 386 headers, ~32 Series/s |
+| Read errors | 0 |
+| Distinct `PatientID` | 4 410 = 4 407 train + 3 test-placeholder Studies; every Study has one, and no Study's Series carry two |
+| Patients with more than one Study | 0 |
+| `Laterality` (Series) | none 12 377, R 5 988, L 5 926, RIGHT 59, LEFT 32, B 4; 25 Studies have Series of both lateralities |
+| Series without an orientation | 0 |
+
+Alignment with patient left–right (|cosine| with patient x):
+
+| plane | axis | Series | closest to left–right | median | p05 | min |
+|---|---|---|---|---|---|---|
+| Axial | rows | 5 902 | 5 902 | 0.995 | 0.962 | 0.805 |
+| Axial | columns | 5 902 | 0 | 0.064 | 0.000 | 0.000 |
+| Axial | normal | 5 902 | 0 | 0.034 | 0.000 | 0.000 |
+| Coronal | rows | 8 613 | 8 613 | 0.993 | 0.953 | 0.769 |
+| Coronal | columns | 8 613 | 0 | 0.022 | 0.000 | 0.000 |
+| Coronal | normal | 8 613 | 0 | 0.100 | 0.006 | 0.000 |
+| Sagittal | rows | 9 871 | 0 | 0.115 | 0.002 | 0.000 |
+| Sagittal | columns | 9 871 | 0 | 0.032 | 0.000 | 0.000 |
+| Sagittal | normal | 9 871 | 9 871 | 0.992 | 0.942 | 0.756 |
+
+## Conclusion
+
+1. **Folds are grouped by Study.** Every Study has its own `PatientID`, so no patient is seen
+   with two Studies. This cannot prove there is no leakage: the organisers' anonymisation may give
+   each Study a fresh `PatientID`, and then two Studies of one patient (both knees, a follow-up)
+   look like two patients. Nothing else in the allow-listed tags links Studies, so grouping by
+   Study is the best available. A CV score that later runs well above the leaderboard is a reason
+   to suspect hidden repeats.
+2. **The mirror plan holds for every Series.** In all 5 902 Axial and 8 613 Coronal Series the
+   image rows (left to right across the image) are the axis closest to patient left–right, so the
+   mirror flips columns; in all 9 871 Sagittal Series the Slice normal is, so the mirror reverses
+   Slice order. The most oblique Series are still at |cos| ≥ 0.76 (≤ 41°). Ticket 08 takes the
+   axis per Series from the table anyway, as specified.
+3. **`Laterality` is not usable as an input** (out of scope for milestone 5 anyway): half the
+   Series lack it, it is spelled four ways, and 25 Studies carry both sides.

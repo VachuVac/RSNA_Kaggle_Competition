@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pandas as pd
@@ -112,6 +113,14 @@ def test_wheels_folder_holds_one_wheel_per_decoder_at_the_pinned_version(tmp_pat
     assert listed(out / WHEELS_DATASET) == sorted([*WHEELS.values(), WHEELS_MARKER])
     marker = json.loads((out / WHEELS_DATASET / WHEELS_MARKER).read_text(encoding="utf8"))
     assert marker == {"pylibjpeg": "2.1.0", "pylibjpeg-libjpeg": "2.4.0", "pylibjpeg-openjpeg": "2.6.0"}
+
+
+@pytest.mark.parametrize("dataset", [CODE_DATASET, WHEELS_DATASET])
+def test_each_folder_is_zipped_for_upload_with_its_layout(tmp_path, make_cache_version, dataset):
+    out, _ = build(tmp_path, make_cache_version)
+
+    with zipfile.ZipFile(out / f"{dataset}.zip") as archive:
+        assert sorted(archive.namelist()) == listed(out / dataset)
 
 
 def test_a_wheel_at_another_version_is_refused(tmp_path, make_cache_version):

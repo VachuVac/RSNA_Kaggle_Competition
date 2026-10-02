@@ -48,25 +48,18 @@ from `/workspace`:
 python scripts/build_bundle.py
 ```
 
-It writes `D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-code\` and
-`D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-wheels\` and prints the commit and the wheel versions.
+It writes the folders `D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-code\` and
+`D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-wheels\`, and beside them the files to upload,
+`rsna-knee-code.zip` and `rsna-knee-wheels.zip` (Kaggle unpacks a zip and keeps its folder layout).
+It prints the commit and the wheel versions. Do not re-zip the folders with Windows PowerShell's
+`Compress-Archive`: it can write `\` into entry names, and on Kaggle the package layout is lost.
 
-### 2. Zip each folder (Windows PowerShell)
-
-Kaggle keeps the folder layout of an uploaded zip (it unpacks it); the `.whl` files inside stay as
-they are.
-
-```
-Compress-Archive -Path D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-code\* -DestinationPath D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-code.zip -Force
-Compress-Archive -Path D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-wheels\* -DestinationPath D:\Vachuskuv_pruser\RSNA\bundle\rsna-knee-wheels.zip -Force
-```
-
-### 3. Create the two private datasets
+### 2. Create the two private datasets
 
 For each of `rsna-knee-code` and `rsna-knee-wheels`:
 
 1. https://www.kaggle.com/datasets → **+ New Dataset**.
-2. Drop the `.zip` from step 2. Title: `rsna-knee-code` (resp. `rsna-knee-wheels`).
+2. Drop the `.zip` from step 1. Title: `rsna-knee-code` (resp. `rsna-knee-wheels`).
 3. Visibility **Private**. **Create**.
 4. When the upload finishes, open the dataset's **Data** tab and check the layout:
    `rsna-code-bundle.json`, `src/rsna/...`, `configs/paths.yaml`,
@@ -75,7 +68,7 @@ For each of `rsna-knee-code` and `rsna-knee-wheels`:
 On a later rebuild: open the dataset → **New Version** → drop the new zip → **Create**. A
 notebook keeps the dataset version it was saved with until you update its input.
 
-### 4. Create the notebook
+### 3. Create the notebook
 
 1. https://www.kaggle.com/competitions/rsna-knee-abnormality-detection → **Code** → **+ New
    Notebook** (this attaches the competition data).
@@ -88,7 +81,7 @@ notebook keeps the dataset version it was saved with until you update its input.
    - **Environment**: **Pin to original environment**.
 5. Rename the notebook, e.g. `rsna-knee-submission`.
 
-### 5. Run it (do not submit)
+### 4. Run it (do not submit)
 
 1. **Run All** (interactive). Every cell must finish without an error; the last one shows the
    per-Study table.
@@ -99,9 +92,11 @@ notebook keeps the dataset version it was saved with until you update its input.
 
 If a cell fails, run a new cell with `!ls /kaggle/input /kaggle/input/*` and paste that too: a
 path other than `/kaggle/input/rsna-knee-abnormality-detection` for the competition data means
-`configs/paths.yaml` (profile `kaggle`) needs the real one.
+`configs/paths.yaml` (profile `kaggle`) needs the real one. Newer Kaggle notebooks may mount the
+competition at `/kaggle/input/competitions/rsna-knee-abnormality-detection`. The notebook also
+reads `train.csv` from there, for the constant predictor's Labelled prevalence.
 
-### 6. Paste back
+### 5. Paste back
 
 To the Container Agent: the printed output of cells 1–4 (bundle marker; wheel install line and
 "decoders OK; N CPUs, R GB RAM"; profile and Series count; the timing line), the

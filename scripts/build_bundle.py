@@ -7,9 +7,10 @@ Training Container, from the repo root, after committing:
 
     python scripts/build_bundle.py                  # Cache v1, s256-mmpad-p005-995, into bundle/
 
-Upload each folder as a private Kaggle dataset (docs/experiments/004-kaggle-placeholder-run.md).
-The bundle records the commit; uncommitted changes under `src/` or `configs/` mark it `-dirty`
-and print a warning, since that code is in no commit.
+Upload each folder's zip (written beside it) as a private Kaggle dataset
+(docs/experiments/004-kaggle-placeholder-run.md). The bundle records the commit; uncommitted
+changes under `src/` or `configs/` mark it `-dirty` and print a warning, since that code is in no
+commit.
 """
 
 import argparse
@@ -47,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in (CODE_DATASET, WHEELS_DATASET):
         files = [p for p in (out / name).rglob("*") if p.is_file()]
         print(f"{out / name}: {len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.1f} MB")
+        print(f"  upload {out / name}.zip ({(out / f'{name}.zip').stat().st_size / 1e6:.1f} MB)")
     for package, pin in marker["wheels"].items():
         print(f"  {package}=={pin}")
     return 0

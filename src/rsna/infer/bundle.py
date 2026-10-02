@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -85,8 +86,9 @@ def build_bundle(
     `cache/<version name>/params.json`, and `CODE_MARKER` (`git_commit`, `cache_version` name,
     `wheels` as `{package: version}`). `out/WHEELS_DATASET` gets one wheel per
     `DECODER_PACKAGES` entry at its version pinned in `repo/env/docker/requirements.txt`, fetched
-    by `download`, and `WHEELS_MARKER` (`{package: version}`). Both folders are replaced whole, so
-    a rebuild leaves nothing stale; the rest of `out` is untouched.
+    by `download`, and `WHEELS_MARKER` (`{package: version}`). Each folder is also written as
+    `out/<dataset>.zip`, the file to upload. Folders and zips are replaced whole, so a rebuild
+    leaves nothing stale; the rest of `out` is untouched.
 
     Raises:
         FileNotFoundError: `cache_version` has no `params.json`.
@@ -119,6 +121,8 @@ def build_bundle(
 
     marker = {"git_commit": git_commit, "cache_version": cache_version.name, "wheels": pins}
     _write_json(code / CODE_MARKER, marker)
+    for folder in (code, wheels):
+        _zip(folder)
     log.info(
         "bundle in %s: code at %s, Cache version %s, wheels %s", out, git_commit, cache_version.name, pins
     )
@@ -230,6 +234,14 @@ def _runs_on_kaggle(interpreter: str, abi: str, platform: str) -> bool:
         return LEGACY_MANYLINUX[legacy[1]] <= MAX_GLIBC
     glibc = re.fullmatch(r"manylinux_(\d+)_(\d+)_x86_64", platform)
     return bool(glibc) and (int(glibc[1]), int(glibc[2])) <= MAX_GLIBC
+
+
+def _zip(folder: Path) -> None:
+    # Not Windows PowerShell's Compress-Archive: it can write backslashes in entry names, which
+    # Kaggle's unpacking keeps as part of flat file names, so the package layout would be lost.
+    with zipfile.ZipFile(folder.with_suffix(".zip"), "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+            archive.write(path, path.relative_to(folder).as_posix())
 
 
 def _fresh(directory: Path) -> Path:

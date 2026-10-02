@@ -35,6 +35,10 @@ The free-text radiology report in `train.csv`, in one of several languages. Trai
 A 0/1 value for a Finding produced from a Report rather than by annotation.
 _Avoid_: pseudo-label, silver label
 
+**Training Target**:
+The per-Finding value in [0, 1] and weight a Study is trained against: from the annotation for a Labelled Study, from Derived Labels for a Report-only Study. A weight of 0 means the Finding is not trained on for that Study.
+_Avoid_: label (keep it for the 0/1 value), target table, y
+
 **Series Descriptor**:
 The per-Series metadata in `train_series.csv` / `test_series.csv`: `Fluid_Sensitive`, `Fat_Suppression`, `Anatomical_Plane`.
 

@@ -33,7 +33,14 @@ import pandas as pd
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.data.tables import load_series_table
 from rsna.preprocess.manifest import MANIFEST_FILE
-from rsna.preprocess.series_headers import HEADER_TABLE_FILE, ID_COLUMNS, read_headers, summarize, write_table
+from rsna.preprocess.series_headers import (
+    DEFAULT_THREADS,
+    HEADER_TABLE_FILE,
+    ID_COLUMNS,
+    read_headers,
+    summarize,
+    write_table,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,7 +50,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--raw-root", type=Path, default=None, help="Raw Data root (default: profile raw)")
     parser.add_argument("--manifest", type=Path, default=None, help="default: <cache>/manifest.parquet")
-    parser.add_argument("--threads", type=int, default=32, help="concurrent header reads (default 32)")
+    parser.add_argument(
+        "--threads", type=int, default=DEFAULT_THREADS, help="concurrent header reads (default %(default)s)"
+    )
     parser.add_argument("--profile", default=None, help="paths profile (default: $RSNA_ENV or windows)")
     parser.add_argument("--paths", type=Path, default=DEFAULT_PATHS_YAML, help="paths YAML (tests only)")
     args = parser.parse_args(argv)

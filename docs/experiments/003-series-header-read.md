@@ -59,6 +59,16 @@ Series without an orientation: 0
 
 On the sample, the expectation holds for every Series: Sagittal normal, Coronal and Axial rows.
 
+How to read `rows` and `columns`: `rows` is the row direction, the way the image runs left to
+right across its columns, so a mirror of such a Series flips the last array axis (W, the column
+index). `columns` is the column direction, top to bottom, and a mirror flips H. The transform does
+not transpose or rotate, so the same holds for the Cache arrays. In the sample, every Coronal and
+Axial Series mirrors by flipping W, and every Sagittal Series by reversing the Slice order.
+
+`Laterality` (0020,0060) has no value on 10 of the 25 Series. `ImageLaterality` (0020,0062) is not
+one of Kaggle's 86 allow-listed tags (`docs/competition/dicom-tags.md`), so it cannot stand in.
+The mirror and the folds do not need either tag.
+
 ## Runbook (Host Agent or developer, Windows PowerShell, Prep Env), ticket 02
 
 Reads 24 386 headers on `Z:` (one Slice per Series, header bytes only) and writes

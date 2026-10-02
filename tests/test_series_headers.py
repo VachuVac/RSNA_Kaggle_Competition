@@ -49,7 +49,7 @@ def test_table_has_one_row_per_series_from_its_first_slice(tmp_path, make_dicom)
     assert list(table["split"]) == ["train", "train", "test"]
 
 
-def test_header_fields_are_read(tmp_path, make_dicom):
+def test_header_tags_and_orientation_are_read_from_the_slice(tmp_path, make_dicom):
     tags = {
         "PatientID": "P7",
         "Laterality": "R",
@@ -168,33 +168,41 @@ def test_laterality_is_counted_per_series_with_missing_values():
     assert summarize(headers, series_table({})).laterality == {"L": 2, "R": 1, "(none)": 1}
 
 
-def test_axis_alignment_with_left_right_per_plane():
-    headers = pd.DataFrame(
-        [
-            header_row("st1", "sag", iop=SAGITTAL),
-            header_row("st1", "cor", iop=CORONAL),
-            header_row("st1", "obl", iop=OBLIQUE_CORONAL),
-            header_row("st1", "none", iop=None),
-        ]
-    )
-    planes = {("st1", "sag"): "Sagittal", ("st1", "cor"): "Coronal", ("st1", "obl"): "Coronal",
-              ("st1", "none"): "Axial"}  # fmt: skip
-
-    alignment = summarize(headers, series_table(planes)).alignment.set_index(["plane", "axis"])
-
-    assert alignment.loc[("Sagittal", "normal"), ["series", "closest", "median", "min"]].tolist() == [
-        1,
-        1,
-        1,
-        1,
+ALIGNMENT_HEADERS = pd.DataFrame(
+    [
+        header_row("st1", "sag", iop=SAGITTAL),
+        header_row("st1", "cor", iop=CORONAL),
+        header_row("st1", "obl", iop=OBLIQUE_CORONAL),
+        header_row("st1", "none", iop=None),
     ]
-    assert alignment.loc[("Sagittal", "rows"), "median"] == 0
-    coronal_rows = alignment.loc[("Coronal", "rows")]
-    assert (coronal_rows["series"], coronal_rows["closest"]) == (2, 2)
-    assert coronal_rows["median"] == pytest.approx((1 + 0.8660254) / 2)
-    assert coronal_rows["min"] == pytest.approx(0.8660254)
-    assert alignment.loc[("Coronal", "normal"), "closest"] == 0
-    assert "Axial" not in alignment.index.get_level_values("plane")
+)
+ALIGNMENT_PLANES = {("st1", "sag"): "Sagittal", ("st1", "cor"): "Coronal", ("st1", "obl"): "Coronal",
+                    ("st1", "none"): "Axial"}  # fmt: skip
+
+
+def alignment():
+    report = summarize(ALIGNMENT_HEADERS, series_table(ALIGNMENT_PLANES))
+    return report.alignment.set_index(["plane", "axis"])
+
+
+def test_sagittal_slice_normal_runs_along_left_right():
+    sagittal = alignment().loc["Sagittal"]
+
+    assert sagittal.loc["normal", ["series", "closest", "median", "min"]].tolist() == [1, 1, 1, 1]
+    assert sagittal.loc["rows", "median"] == 0
+
+
+def test_coronal_row_direction_is_closest_to_left_right_even_when_oblique():
+    coronal = alignment().loc["Coronal"]
+
+    assert coronal.loc["rows", ["series", "closest"]].tolist() == [2, 2]
+    assert coronal.loc["normal", "closest"] == 0
+    assert coronal.loc["rows", "median"] == pytest.approx((1 + 0.8660254) / 2)
+    assert coronal.loc["rows", "min"] == pytest.approx(0.8660254)
+
+
+def test_series_without_orientation_is_left_out_of_the_alignment():
+    assert "Axial" not in alignment().index.get_level_values("plane")
 
 
 def test_report_text_lists_errors_and_the_patients():

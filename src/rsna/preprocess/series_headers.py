@@ -23,16 +23,19 @@ from pydicom import dcmread
 from pydicom.errors import InvalidDicomError
 
 from rsna.data.raw import SPLIT_DIRS, slice_path
+from rsna.preprocess.manifest import SERIES_KEY
 
 log = logging.getLogger(__name__)
 
 HEADER_TABLE_FILE = "series_headers.parquet"
-ID_COLUMNS = ["split", "StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID"]
+ID_COLUMNS = [*SERIES_KEY, "SOPInstanceUID"]
 TEXT_TAGS = ("PatientID", "Laterality", "BodyPartExamined", "PatientPosition")
 # ImageOrientationPatient: iop_0..2 is the row direction (along a row, as the column index grows),
 # iop_3..5 the column direction, both as cosines against patient x (left), y, z.
 IOP_COLUMNS = [f"iop_{i}" for i in range(6)]
-HEADER_COLUMNS = [*ID_COLUMNS, *TEXT_TAGS, *IOP_COLUMNS, "error"]
+HEADER_FIELDS = [*TEXT_TAGS, *IOP_COLUMNS, "error"]
+HEADER_COLUMNS = [*ID_COLUMNS, *HEADER_FIELDS]
+DEFAULT_THREADS = 32
 AXES = ("rows", "columns", "normal")
 ALIGNMENT_COLUMNS = ["plane", "axis", "series", "closest", "median", "p05", "min"]
 MAX_LISTED = 20
@@ -41,7 +44,7 @@ MAX_LISTED = 20
 READ_ERRORS = (OSError, InvalidDicomError, EOFError, ValueError, TypeError, AttributeError, KeyError)
 
 
-def read_headers(raw: Path, manifest: pd.DataFrame, threads: int = 32) -> pd.DataFrame:
+def read_headers(raw: Path, manifest: pd.DataFrame, threads: int = DEFAULT_THREADS) -> pd.DataFrame:
     """Read the header of the first Slice of every Series in `manifest`; never reads pixel data.
 
     `manifest` needs `ID_COLUMNS` (the manifest, or the Raw Data sample's index); rows of splits
@@ -51,7 +54,7 @@ def read_headers(raw: Path, manifest: pd.DataFrame, threads: int = 32) -> pd.Dat
     for a Series whose Slice could not be read (its other fields are then empty). Logs progress.
     """
     slices = manifest.loc[manifest["split"].isin(SPLIT_DIRS), ID_COLUMNS]
-    first = slices.drop_duplicates(ID_COLUMNS[:3], keep="first")
+    first = slices.drop_duplicates(SERIES_KEY, keep="first")
     paths = [slice_path(raw, *ids) for ids in first.itertuples(index=False)]
     records: list[dict] = [{}] * len(paths)
     with ThreadPoolExecutor(threads) as pool:
@@ -60,9 +63,7 @@ def read_headers(raw: Path, manifest: pd.DataFrame, threads: int = 32) -> pd.Dat
             records[futures[future]] = future.result()
             if done % 1000 == 0 or done == len(paths):
                 log.info("read %d of %d Series headers", done, len(paths))
-    table = pd.concat(
-        [first.reset_index(drop=True), pd.DataFrame(records, columns=HEADER_COLUMNS[4:])], axis=1
-    )
+    table = pd.concat([first.reset_index(drop=True), pd.DataFrame(records, columns=HEADER_FIELDS)], axis=1)
     return table[HEADER_COLUMNS]
 
 
@@ -169,9 +170,7 @@ def summarize(headers: pd.DataFrame, series_table: pd.DataFrame) -> HeaderReport
     sides = read.dropna(subset=["Laterality"]).groupby("StudyInstanceUID")["Laterality"].nunique()
     return HeaderReport(
         series=len(headers),
-        errors=headers.loc[
-            headers["error"].notna(), ["split", "StudyInstanceUID", "SeriesInstanceUID", "error"]
-        ],
+        errors=headers.loc[headers["error"].notna(), [*SERIES_KEY, "error"]],
         patients=len(studies),
         studies_without_patient=read["StudyInstanceUID"].nunique()
         - with_patient["StudyInstanceUID"].nunique(),
@@ -185,8 +184,7 @@ def summarize(headers: pd.DataFrame, series_table: pd.DataFrame) -> HeaderReport
 
 
 def _alignment(oriented: pd.DataFrame, series_table: pd.DataFrame) -> pd.DataFrame:
-    keys = ["split", "StudyInstanceUID", "SeriesInstanceUID"]
-    planes = oriented.merge(series_table[[*keys, "Anatomical_Plane"]], on=keys, how="left")
+    planes = oriented.merge(series_table[[*SERIES_KEY, "Anatomical_Plane"]], on=SERIES_KEY, how="left")
     rows_dir = planes[IOP_COLUMNS[:3]].to_numpy()
     columns_dir = planes[IOP_COLUMNS[3:]].to_numpy()
     normal = np.cross(rows_dir, columns_dir)

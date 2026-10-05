@@ -23,6 +23,7 @@ Each one has cost hours or broken the machine. Details and reasons in `docs/envi
 6. **Decode DICOM once** into `cache/` (local uint8 arrays); training reads only the cache.
 7. **`F:` is off-limits** (belongs to someone else). `C:` is the system drive, nearly full.
 8. **`Report` is never an inference input.** It exists only in `train.csv`; use it for training-time label derivation only.
+9. **`CUDA_VISIBLE_DEVICES` is never set to an empty value in the Training Container.** With no GPU visible, a torch backward pass aborts the interpreter. To limit GPUs, name them (`CUDA_VISIBLE_DEVICES=0`); to use all of them, leave it unset. The test suite refuses to start with it empty.
 
 ## Two environments
 

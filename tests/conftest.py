@@ -1,5 +1,6 @@
 """Shared fixtures. Synthetic inputs only: nothing here touches Raw Data, the Cache or Z:."""
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,16 @@ from rsna.data.cache import write_index as write_cache_index
 from rsna.data.raw import SLICE_SUFFIX, SPLIT_DIRS, slice_path
 from rsna.data.transform import TransformParams
 from rsna.preprocess.raw_sample import INDEX_COLUMNS, write_index
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # CLAUDE.md hard rule 9: with every GPU hidden, a torch backward aborts the interpreter.
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "":
+        raise pytest.UsageError(
+            "CUDA_VISIBLE_DEVICES is empty, which aborts torch backward in the Training Container "
+            "(CLAUDE.md hard rule 9); unset it or name GPUs, e.g. CUDA_VISIBLE_DEVICES=0"
+        )
+
 
 PATHS_YAML = """
 windows:

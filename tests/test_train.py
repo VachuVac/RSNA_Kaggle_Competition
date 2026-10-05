@@ -1,8 +1,12 @@
 import json
+import logging
 import math
+import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -13,12 +17,12 @@ import yaml
 from rsna.config import load_paths
 from rsna.data.cache import write_array, write_index, write_params
 from rsna.data.tables import FINDINGS
-from rsna.data.targets import labelled_only_targets, write_targets
+from rsna.data.targets import WEIGHT_COLUMNS, labelled_only_targets, write_targets
 from rsna.data.transform import TransformParams
 from rsna.preprocess.series_headers import HEADER_TABLE_FILE
 from rsna.train.config import load_config
-from rsna.train.metrics import AucResult
-from rsna.train.run import experiment_report, run_experiment
+from rsna.train.metrics import AucResult, macro_auc
+from rsna.train.run import CodeState, RunRefusedError, experiment_report, run_experiment
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "train.py"
 VERSION = "s256-mmpad-p005-995"
@@ -43,6 +47,9 @@ train:
   global_batch: 4
   bf16: false
 """
+DETERMINISTIC = EXPERIMENT.replace("  bf16: false", "  bf16: false\n  deterministic: true")
+LONG = EXPERIMENT.replace("  epochs: 2", "  epochs: 100")
+CPU = torch.device("cpu")
 
 
 def write_world(root: Path) -> None:
@@ -83,11 +90,11 @@ def write_world(root: Path) -> None:
     write_targets(labelled_only_targets(study_table), root / "cache", "tiny", study_table)
 
 
-def write_experiment(root: Path) -> tuple[Path, Path]:
-    """The world, the tiny experiment config and a paths YAML (profile `synthetic`) under `root`."""
+def write_experiment(root: Path, experiment: str = EXPERIMENT) -> tuple[Path, Path]:
+    """The world, config text `experiment` and a paths YAML (profile `synthetic`) under `root`."""
     write_world(root)
     config = root / "005-tiny.yaml"
-    config.write_text(EXPERIMENT, encoding="utf8")
+    config.write_text(experiment, encoding="utf8")
     paths_yaml = root / "paths.yaml"
     locations = {"repo": "", "cache": "cache", "tables": "cache/tables", "checkpoints": "checkpoints"}
     profile = {key: (root / rel).as_posix() for key, rel in locations.items()}
@@ -122,9 +129,11 @@ def test_the_checkpoint_holds_the_rule_keys_of_the_last_epoch(finished):
     checkpoint = torch.load(run_dir / "fold0-seed0" / "last.pt", map_location="cpu", weights_only=False)
 
     assert set(checkpoint) == {
-        "epoch", "model_state_dict", "optimizer_state_dict", "scheduler_state_dict", "cfg", "cv_auc",
+        "epoch", "step_in_epoch", "model_state_dict", "optimizer_state_dict", "scheduler_state_dict",
+        "cfg", "cv_auc", "history",
     }  # fmt: skip
     assert checkpoint["epoch"] == 1
+    assert checkpoint["step_in_epoch"] == 2  # 7 train Studies in global batches of 4
     assert checkpoint["cfg"]["data"]["targets"] == "tiny"
 
 
@@ -196,3 +205,179 @@ def test_the_script_trains_one_limited_epoch(tmp_path):
     unit = tmp_path / "checkpoints" / "005-tiny" / "fold0-seed0"
     assert len(pd.read_parquet(unit / "oof.parquet")) == 2
     assert torch.load(unit / "last.pt", map_location="cpu", weights_only=False)["epoch"] == 0
+
+
+def test_best_holds_the_epoch_with_the_highest_validation_macro_auc(finished):
+    run_dir, _ = finished
+    unit = run_dir / "fold0-seed0"
+    targets = pd.read_parquet(run_dir.parent / "cache" / "targets" / "tiny.parquet").set_index(
+        "StudyInstanceUID"
+    )
+    aucs = []
+    for epoch in (0, 1):
+        predictions = pd.read_parquet(unit / "predictions" / f"epoch-{epoch:03d}.parquet")
+        rows = targets.loc[predictions["StudyInstanceUID"]]
+        weights = rows[list(WEIGHT_COLUMNS)].to_numpy()
+        aucs.append(
+            macro_auc(rows[list(FINDINGS)].to_numpy(), weights, predictions[list(FINDINGS)].to_numpy()).macro
+        )
+
+    best = torch.load(unit / "best.pt", map_location="cpu", weights_only=False)
+
+    assert best["epoch"] == int(np.nanargmax(aucs))
+    assert best["cv_auc"] == pytest.approx(max(aucs))
+
+
+def test_a_finished_unit_is_skipped(finished):
+    run_dir, report = finished
+    unit = run_dir / "fold0-seed0"
+    written = (unit / "last.pt").stat().st_mtime_ns
+    config, paths_yaml = run_dir.parent / "005-tiny.yaml", run_dir.parent / "paths.yaml"
+
+    again = run_experiment(load_config(config), run_dir, load_paths("synthetic", paths_yaml), CPU)
+
+    assert (unit / "last.pt").stat().st_mtime_ns == written
+    assert len(json.loads((unit / "history.json").read_text(encoding="utf8"))) == 1
+    assert again == report
+
+
+def test_a_changed_config_is_refused(finished):
+    run_dir, _ = finished
+    cfg = load_config(run_dir.parent / "005-tiny.yaml")
+    cfg["train"]["lr_head"] = 1.0e-3
+
+    with pytest.raises(RunRefusedError, match="train"):
+        run_experiment(cfg, run_dir, load_paths("synthetic", run_dir.parent / "paths.yaml"), CPU)
+
+
+def test_a_smoke_override_on_a_full_unit_is_refused(finished):
+    run_dir, _ = finished
+    cfg = load_config(run_dir.parent / "005-tiny.yaml")
+
+    with pytest.raises(RunRefusedError, match="limit"):
+        run_experiment(cfg, run_dir, load_paths("synthetic", run_dir.parent / "paths.yaml"), CPU, limit=2)
+
+
+class _StopAt(logging.Handler):
+    # Writes the STOP file when the training log reports `progress`, as a developer would.
+    def __init__(self, stop_file: Path, progress: str):
+        super().__init__(logging.DEBUG)
+        self.stop_file, self.progress = stop_file, progress
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage().startswith(self.progress):
+            self.stop_file.touch()
+
+
+@contextmanager
+def _stop_at(stop_file: Path, progress: str):
+    logger = logging.getLogger("rsna.train.run")
+    handler, level = _StopAt(stop_file, progress), logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+
+
+@pytest.fixture(scope="module")
+def resumed(tmp_path_factory):
+    # Deterministic: stopped by a STOP file after step 1 of epoch 1 under commit aaa, resumed under
+    # a dirty bbb; plus the same config run without interruption.
+    root = tmp_path_factory.mktemp("resume")
+    config, paths_yaml = write_experiment(root, DETERMINISTIC)
+    cfg, paths = load_config(config), load_paths("synthetic", paths_yaml)
+    run_dir = root / "run"
+    with _stop_at(run_dir / "STOP", "fold 0 seed 0 epoch 1 step 1/"):
+        stopped = run_experiment(cfg, run_dir, paths, CPU, code=CodeState("aaa", False))
+    at_stop = torch.load(run_dir / "fold0-seed0" / "last.pt", map_location="cpu", weights_only=False)
+    report = run_experiment(cfg, run_dir, paths, CPU, code=CodeState("bbb", True))
+    run_experiment(cfg, root / "uninterrupted", paths, CPU, code=CodeState("aaa", False))
+    return SimpleNamespace(
+        run_dir=run_dir, stopped=stopped, at_stop=at_stop, report=report, uninterrupted=root / "uninterrupted"
+    )
+
+
+def test_a_stop_in_the_last_step_of_a_unit_stops_the_run_before_the_next_unit(tmp_path):
+    config, paths_yaml = write_experiment(tmp_path, EXPERIMENT.replace("folds: [0]", "folds: [0, 1]"))
+    run_dir = tmp_path / "run"
+
+    with _stop_at(run_dir / "STOP", "fold 0 seed 0 epoch 1 step 2/"):
+        stopped = run_experiment(load_config(config), run_dir, load_paths("synthetic", paths_yaml), CPU)
+
+    assert stopped is None
+    history = json.loads((run_dir / "fold0-seed0" / "history.json").read_text(encoding="utf8"))
+    assert [segment["ended"] for segment in history] == ["finished"]
+    assert not (run_dir / "fold1-seed0").exists()
+
+
+def test_a_stop_file_stops_the_run_after_the_current_step_with_that_step_saved(resumed):
+    assert resumed.stopped is None
+    assert (resumed.at_stop["epoch"], resumed.at_stop["step_in_epoch"]) == (1, 1)
+    assert resumed.at_stop["history"][-1]["ended"] == "stopped"
+
+
+def test_the_stop_file_is_removed_when_a_run_starts(resumed):
+    assert not (resumed.run_dir / "STOP").exists()
+
+
+def test_a_resumed_unit_equals_an_uninterrupted_one(resumed):
+    interrupted, uninterrupted = (
+        torch.load(run_dir / "fold0-seed0" / "last.pt", map_location="cpu", weights_only=False)
+        for run_dir in (resumed.run_dir, resumed.uninterrupted)
+    )
+
+    assert interrupted["model_state_dict"].keys() == uninterrupted["model_state_dict"].keys()
+    for name, tensor in uninterrupted["model_state_dict"].items():
+        assert torch.equal(interrupted["model_state_dict"][name], tensor), name
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(resumed.run_dir / "fold0-seed0" / "oof.parquet"),
+        pd.read_parquet(resumed.uninterrupted / "fold0-seed0" / "oof.parquet"),
+    )
+
+
+def test_a_resume_under_another_commit_is_a_new_history_segment(resumed):
+    history = json.loads((resumed.run_dir / "fold0-seed0" / "history.json").read_text(encoding="utf8"))
+
+    assert [(s["commit"], s["dirty"], s["start_epoch"], s["start_step"], s["ended"]) for s in history] == [
+        ("aaa", False, 0, 0, "stopped"),
+        ("bbb", True, 1, 1, "finished"),
+    ]
+
+
+def test_a_history_segment_records_the_runtime_flags_and_overrides(resumed):
+    segment = json.loads((resumed.run_dir / "fold0-seed0" / "history.json").read_text(encoding="utf8"))[0]
+
+    assert {key: segment[key] for key in ("gpus", "micro_batch", "workers", "limit", "epochs")} == {
+        "gpus": ["cpu"], "micro_batch": 4, "workers": 0, "limit": None, "epochs": None,
+    }  # fmt: skip
+    assert segment["start"] <= segment["end"]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_a_signal_stops_the_script_cleanly_with_a_checkpoint(tmp_path, signum):
+    config, paths_yaml = write_experiment(tmp_path, LONG)
+    cmd = [
+        sys.executable, str(SCRIPT), "--config", str(config), "--paths", str(paths_yaml),
+        "--device", "cpu", "--workers", "0",
+    ]  # fmt: skip
+    process = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf8"
+    )
+    for line in process.stderr:
+        if "fold 0 seed 0: " in line:
+            break
+    process.send_signal(signum)
+    out, err = process.communicate(timeout=120)
+
+    assert process.returncode == 0, err
+    checkpoint = torch.load(
+        tmp_path / "checkpoints" / "005-tiny" / "fold0-seed0" / "last.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+    assert checkpoint["history"][-1]["ended"] == "stopped"
+    assert checkpoint["epoch"] < 99
+    assert "stopped" in out

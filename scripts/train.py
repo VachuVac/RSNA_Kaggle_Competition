@@ -9,6 +9,11 @@ Merges the config over `configs/base.yaml` (`rsna.train.config`), trains into
 and prints the report. `--limit` and `--epochs` are the smoke-test overrides
 (`.claude/rules/configs.md`); `--workers` and `--max-micro-batch` change speed, never the result.
 The pretrained encoder weights must be fetched first (`scripts/fetch_weights.py`).
+
+Stop cleanly with `touch <run directory>/STOP`, Ctrl-C or `docker stop`: the current step
+finishes, a checkpoint is saved and the script exits 0 (a second Ctrl-C kills at once). Rerun the
+same command to resume: finished units are skipped, the rest continue at the saved step. A
+changed config, or `--limit` / `--epochs` differing from how a unit started, is refused (exit 1).
 """
 
 import argparse
@@ -21,7 +26,7 @@ import torch
 
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.train.config import experiment_id, load_config
-from rsna.train.run import run_experiment
+from rsna.train.run import RunRefusedError, code_state, run_experiment
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,17 +47,25 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     paths = load_paths(cfg["paths_profile"], args.paths)
     run_dir = paths.checkpoints / experiment_id(args.config)
-    report = run_experiment(
-        cfg,
-        run_dir,
-        paths,
-        torch.device(args.device),
-        limit=args.limit,
-        epochs=args.epochs,
-        workers=args.workers,
-        max_micro_batch=args.max_micro_batch,
-    )
+    try:
+        report = run_experiment(
+            cfg,
+            run_dir,
+            paths,
+            torch.device(args.device),
+            limit=args.limit,
+            epochs=args.epochs,
+            workers=args.workers,
+            max_micro_batch=args.max_micro_batch,
+            code=code_state(paths.repo),
+        )
+    except RunRefusedError as error:
+        logging.getLogger(__name__).error("refused: %s", error)
+        return 1
     print(f"run directory: {run_dir}")
+    if report is None:
+        print("stopped; rerun the same command to resume")
+        return 0
     print(json.dumps(report, indent=2))
     return 0
 

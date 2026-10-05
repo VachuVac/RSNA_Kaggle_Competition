@@ -1,7 +1,8 @@
 """Process-wide seeding and determinism for a run unit, and DataLoader worker seeding.
 
 Seeds what a unit draws outside the determinism contract of `rsna.data.dataset` (weight
-initialisation, dropout, drop path). Called once at the start of every (fold, seed) unit.
+initialisation, dropout, drop path). `seed_everything` is called once at the start of every
+(fold, seed) unit, `seed_step` before each of its optimizer steps.
 """
 
 import os
@@ -33,3 +34,13 @@ def seed_worker(worker_id: int) -> None:
     worker_seed = torch.initial_seed() % 2**32
     np.random.seed(worker_seed)
     random.seed(worker_seed)
+
+
+def seed_step(seed: int, epoch: int, step: int) -> None:
+    """Reseed torch's global generators (all devices) from (`seed`, `epoch`, `step`).
+
+    Called before every optimizer step, so the model's own draws (dropout, drop path) depend only
+    on where the step sits in the unit, never on what the process ran before it: a unit resumed
+    mid-epoch draws as an uninterrupted one does, with no generator state in the checkpoint.
+    """
+    torch.manual_seed(int(np.random.SeedSequence([seed, epoch, step]).generate_state(1)[0]))

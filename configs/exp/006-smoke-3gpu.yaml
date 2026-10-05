@@ -1,0 +1,5 @@
+# Smoke run of milestone 5 ticket 10: every fold, 3 GPUs, torch.compile, the RAM Cache, on the
+# Labelled-only Training Targets. Its AUC means nothing (58 Labelled Studies); it proves the loop,
+# the multi-GPU path and stop/resume on the real machine. Measurements: docs/experiments/006-smoke-3gpu.md.
+data:
+  targets: labelled-only

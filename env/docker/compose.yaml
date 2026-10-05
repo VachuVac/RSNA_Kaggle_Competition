@@ -38,6 +38,10 @@ services:
         target: /ram-cache
         tmpfs:
           size: 70gb
+          # World-writable with the sticky bit, like /tmp: a tmpfs mount is root-owned 0755 by
+          # default, and the service runs as ubuntu, so the copy could not create its directory.
+          # 0o (YAML 1.2 octal, as compose reads it), not a leading 0 or a bare 1777 (decimal).
+          mode: 0o1777
     command: bash
 
   # Same image, mounts, GPUs and user as train. Behind a profile, so nothing listens unless asked.

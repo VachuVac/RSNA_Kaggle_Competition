@@ -273,3 +273,10 @@ def test_lock_has_only_installable_pins():
     unpinned = [ln for ln in lines if ln and not ln.startswith("#") and "==" not in ln]
     assert not unpinned, f"Not installable outside this image: {unpinned}"
     assert len(lines) > 50, "lock is empty; refreeze it (env/docker/README.md)"
+
+
+def test_ram_cache_is_writable_by_the_service_user():
+    # Compose reads YAML 1.2 (0o1777 is 1023); PyYAML reads YAML 1.1 and keeps it a string.
+    for name, service in services().items():
+        tmpfs = [v for v in service["volumes"] if v["type"] == "tmpfs"]
+        assert tmpfs[0]["tmpfs"]["mode"] in (0o1777, "0o1777"), name

@@ -1,4 +1,7 @@
-"""The Training Container definition keeps the milestone 2 decisions (ADR-0003, ADR-0006)."""
+"""The Training Container definition keeps the milestone 2 decisions (ADR-0003, ADR-0006).
+
+The label image (milestone 6) keeps the same mount and CUDA rules.
+"""
 
 import json
 import re
@@ -53,8 +56,20 @@ def jupyter_service():
     return services()["jupyter"]
 
 
-def dockerfile():
-    return (DOCKER_DIR / "Dockerfile").read_text(encoding="utf8")
+def label_service():
+    return services()["label"]
+
+
+def training_image_services():
+    return {name: s for name, s in services().items() if s["image"] == train_service()["image"]}
+
+
+def dockerfile(filename="Dockerfile"):
+    return (DOCKER_DIR / filename).read_text(encoding="utf8")
+
+
+def label_dockerfile():
+    return dockerfile("label.Dockerfile")
 
 
 def test_shared_packages_have_the_kaggle_runtime_version():
@@ -126,11 +141,56 @@ def test_torch_is_absent_from_pip_files():
         )
 
 
+def base_image(text):
+    return re.search(r"^FROM\s+(\S+)", text, re.MULTILINE).group(1)
+
+
 def test_base_image_is_pinned_by_digest_within_the_cuda_ceiling():
-    base = re.search(r"^FROM\s+(\S+)", dockerfile(), re.MULTILINE).group(1)
+    base = base_image(dockerfile())
     assert re.search(r"@sha256:[0-9a-f]{64}$", base), f"base image not pinned by digest: {base}"
     major, minor = re.search(r"cuda(\d+)\.(\d+)", base).groups()
     assert (int(major), int(minor)) <= CUDA_CEILING
+
+
+def test_label_base_image_is_pinned_by_digest():
+    base = base_image(label_dockerfile())
+    assert re.search(r"@sha256:[0-9a-f]{64}$", base), f"base image not pinned by digest: {base}"
+
+
+def test_label_build_fails_above_the_cuda_ceiling():
+    # The vLLM image's tag names no CUDA version, so the build asserts torch's own.
+    check = re.search(r"torch\.version\.cuda == '(\d+)\.(\d+)'", label_dockerfile())
+    assert check, "label.Dockerfile must assert torch.version.cuda at build time"
+    assert (int(check.group(1)), int(check.group(2))) <= CUDA_CEILING
+
+
+def test_label_image_installs_the_nvml_hook():
+    # vLLM's engine process initialises CUDA too; the WSL2 cuInit crash is per process.
+    assert re.search(
+        r"^COPY env/docker/wsl_nvml_first\.py env/docker/wsl_nvml_first\.pth ",
+        label_dockerfile(),
+        re.MULTILINE,
+    )
+
+
+def test_label_image_runs_as_ubuntu_with_no_entrypoint():
+    text = label_dockerfile()
+    assert re.findall(r"^USER (\S+)", text, re.MULTILINE)[-1] == "ubuntu"
+    assert re.search(r"^ENTRYPOINT \[\]$", text, re.MULTILINE), "the vLLM image would start its API server"
+
+
+def test_label_service_has_its_own_image_behind_a_profile():
+    assert label_service()["image"] == "rsna-label:dev"
+    assert label_service()["build"]["dockerfile"] == "env/docker/label.Dockerfile"
+    assert label_service().get("profiles"), "a plain compose up would start the labeller"
+
+
+def test_label_service_names_one_gpu():
+    # CLAUDE.md hard rule 9: never empty. GPUs 0-2 stay free for training.
+    assert label_service()["environment"]["CUDA_VISIBLE_DEVICES"] == "3"
+    assert label_service()["environment"]["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID", (
+        "3 must mean nvidia-smi's GPU 3"
+    )
 
 
 def test_repo_is_the_only_bind_mount():
@@ -141,7 +201,7 @@ def test_repo_is_the_only_bind_mount():
 
 def test_ram_cache_is_a_capped_tmpfs_at_the_container_profile_path():
     ram_cache = load_paths("container").ram_cache.as_posix()
-    for name, service in services().items():
+    for name, service in training_image_services().items():
         tmpfs = [v for v in service["volumes"] if v["type"] == "tmpfs"]
         assert [v["target"] for v in tmpfs] == [ram_cache], name
         assert parse_gb(tmpfs[0]["tmpfs"]["size"]) == RAM_CACHE_GB, name
@@ -212,7 +272,7 @@ def test_container_runs_its_own_lf_git_hook():
 
 
 def test_no_share_path_anywhere():
-    for filename in ("compose.yaml", "Dockerfile"):
+    for filename in ("compose.yaml", "Dockerfile", "label.Dockerfile"):
         text = (DOCKER_DIR / filename).read_text(encoding="utf8")
         assert not re.search(r"\b[Zz]:", text), f"{filename} names Z: (hard rule 3)"
 
@@ -222,8 +282,9 @@ def test_services_run_as_non_root_user():
         assert service.get("user") not in {None, "root", "0", "0:0"}, name
 
 
-def test_services_share_the_training_image():
-    assert {service["image"] for service in services().values()} == {"rsna-train:dev"}
+def test_services_but_label_share_the_training_image():
+    others = {service["image"] for name, service in services().items() if name != "label"}
+    assert others == {"rsna-train:dev"}
 
 
 def devcontainer():
@@ -283,6 +344,6 @@ def test_lock_has_only_installable_pins():
 
 def test_ram_cache_is_writable_by_the_service_user():
     # Compose reads YAML 1.2 (0o1777 is 1023); PyYAML reads YAML 1.1 and keeps it a string.
-    for name, service in services().items():
+    for name, service in training_image_services().items():
         tmpfs = [v for v in service["volumes"] if v["type"] == "tmpfs"]
         assert tmpfs[0]["tmpfs"]["mode"] in (0o1777, "0o1777"), name

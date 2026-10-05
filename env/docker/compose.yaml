@@ -1,5 +1,6 @@
 # Training Container services. Start a shell: docker compose -f env/docker/compose.yaml run --rm train
 # Start JupyterLab (profile jupyter): docker compose -f env/docker/compose.yaml up jupyter
+# Start the labeller's shell (profile label, own image): docker compose -f env/docker/compose.yaml run --rm label
 # Paths are relative to this file, so ../.. is the repo root (D:\Vachuskuv_pruser\RSNA).
 name: rsna
 
@@ -55,6 +56,33 @@ services:
     ports:
       - "127.0.0.1:8888:8888"
     command: [jupyter, lab, --ip=0.0.0.0, --port=8888, --no-browser]
+
+  # Derived Labels (milestone 6): vLLM in its own image, so the training image stays matched to the
+  # Kaggle Runtime. Behind a profile. One GPU, so training keeps GPUs 0-2; override with
+  # `run -e CUDA_VISIBLE_DEVICES=N`, never empty (hard rule 9). gpus: all, not a device_ids list, and
+  # PCI bus order, so the index here is nvidia-smi's on the host. No Cache in RAM and no named
+  # volumes: it needs only the repo.
+  label:
+    build:
+      context: ../..
+      dockerfile: env/docker/label.Dockerfile
+    image: rsna-label:dev
+    profiles: [label]
+    gpus: all
+    environment:
+      CUDA_VISIBLE_DEVICES: "3"
+      CUDA_DEVICE_ORDER: PCI_BUS_ID   # CUDA's default order is fastest first, not nvidia-smi's
+    shm_size: 8gb
+    init: true
+    stdin_open: true
+    tty: true
+    user: ubuntu
+    working_dir: /workspace
+    volumes:
+      - type: bind
+        source: ../..
+        target: /workspace
+    command: bash
 
 # Explicit names, so compose does not prefix them with the project name.
 volumes:

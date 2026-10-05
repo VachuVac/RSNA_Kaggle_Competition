@@ -9,7 +9,8 @@ Mounts `D:\Vachuskuv_pruser\RSNA` at `/workspace` and nothing else. Never a shar
 ## Files
 
 - `Dockerfile`: base image, system tools (git, curl, jq, ripgrep, procps, less, and g++, which `torch.compile` needs), torchvision from the cu128 index, the pip requirements, the NVML hook, ruff, system git config (`safe.directory /workspace`, `core.fileMode false`, the Container Agent's identity), Claude Code, the pre-commit hook environments. User `ubuntu` (UID 1000, from the base image). `RSNA_ENV=container`; `HF_HOME` and `TORCH_HOME` under `cache/pretrained/`, so downloaded weights persist on `D:`. The `rsna` package is imported from `/workspace/src` via `PYTHONPATH`; nothing from the repo is copied in (`.dockerignore` at the repo root admits only the files the build copies).
-- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`, a 2 min stop grace period. The repo bind mount, the two `rsna-*` named volumes, and a 70 GB `tmpfs` at `/ram-cache` for the Cache in RAM (below). The `jupyter` service copies all of that (a YAML merge of `train`) and adds JupyterLab on `127.0.0.1:8888`, behind the `jupyter` profile.
+- `label.Dockerfile`: the label image (below).
+- `compose.yaml`: the `train` service. All GPUs, 64 GB shared memory, memlock unlimited, init, TTY, user `ubuntu`, working directory `/workspace`, a 2 min stop grace period. The repo bind mount, the two `rsna-*` named volumes, and a 70 GB `tmpfs` at `/ram-cache` for the Cache in RAM (below). The `jupyter` service copies all of that (a YAML merge of `train`) and adds JupyterLab on `127.0.0.1:8888`, behind the `jupyter` profile. The `label` service, behind the `label` profile, uses its own image (below).
 - `requirements.txt`: loose list. Edit this to add a package, then rebuild and refreeze the lock. torch and torchvision are never listed here. The DICOM decoders (`pylibjpeg`, `-libjpeg`, `-openjpeg`) are pinned to the Prep Env's versions and are not in the Kaggle Runtime, so the Submission notebook needs their wheels uploaded as a Kaggle dataset. JupyterLab and its `jupyter-lsp` are the only packages exempt from the Kaggle Runtime's versions, because they never run in the Submission notebook; they resolve to the newest JupyterLab that fits Kaggle's `jupyter_server` 2.12.5 (4.5.11 on 2026-09-24).
 - `requirements.lock.txt`: `pip freeze` inside the built image (torch, torchvision and torchaudio excluded), used as a pip constraints file on the next build. The build also uses `kaggle-runtime.txt` as constraints and re-requests the base image's own packages, so every package the Kaggle Runtime also has ends up at Kaggle's version.
 - `wsl_nvml_first.py` + `.pth`: installed into the image's site-packages; initialises NVML at every Python start, because the first `cuInit` segfaults with all four GPUs visible otherwise (`docs/environment.md`). Do not remove it without rerunning the check with four GPUs.
@@ -96,6 +97,29 @@ In a container shell, the way a notebook is run headless (the Submission noteboo
     jupyter nbconvert --to notebook --execute --inplace notebooks/NAME.ipynb
 
 Kaggle's nbconvert 6.4.5 runs the notebook through nbclient 0.5.13 and ipykernel 6.17.1, the Kaggle Runtime's versions, and writes the outputs back into the file (`--output OTHER.ipynb` keeps the original). The exit code is non-zero if a cell raises. From the host, in one line: `docker compose -f env/docker/compose.yaml run --rm train jupyter nbconvert --to notebook --execute --inplace notebooks/NAME.ipynb`. `jupyter execute` from nbclient 0.5.13 runs a notebook but cannot write its outputs. The pre-commit hook strips outputs on commit.
+
+## Label image (Derived Labels)
+
+The `label` service runs the local LLM that reads the Reports (milestone 6). It has its own image, `rsna-label:dev` from `label.Dockerfile`, so the training image stays matched to the Kaggle Runtime (ADR-0006).
+
+- Base: `vllm/vllm-openai:v0.11.0`, pinned by digest. It is the last vLLM release whose official image is built on CUDA 12.8 (12.8.1, torch 2.8.0+cu128). From v0.11.1 on the images are CUDA ≥ 12.9, which driver 573.24 rejects (hard rule 4). The build asserts `torch.version.cuda == '12.8'`. On 2026-10-05, vLLM 0.11.0 from PyPI (the same torch, transformers < 5) ran `smoke_llm.py` on GPU 3 of this machine under WSL2, with Qwen3-0.6B and gpt-oss-20b. gpt-oss-20b runs on the A5000 through vLLM's Marlin MXFP4 kernels (weight-only, no native FP4): 13.7 GiB of weights, KV cache for 18 contexts of 6144 tokens, 47 tok/s alone and 426 tok/s with 16 at once, every answer valid JSON. The image itself was not built in that check. The base image is ~12 GB compressed; budget for it in the Docker disk (`docs/environment.md`).
+- Adds pandas and pyarrow at the Training Container's versions, the NVML hook (`wsl_nvml_first.*`; vLLM's engine process initialises CUDA too), and user `ubuntu` (UID 1000). `ENTRYPOINT []`, so the service starts a shell, not vLLM's API server. Nothing listens on a port. Usage statistics and telemetry are off. vLLM's and Triton's compile caches go to `cache/vllm/` on `D:`, so the second load is faster.
+- The service is behind the `label` profile and binds the repo at `/workspace` only, with no Cache in RAM and no named volumes. It sets `CUDA_VISIBLE_DEVICES=3`, so training keeps GPUs 0–2. Never set it empty (hard rule 9). It sees all GPUs (`gpus: all`), so the index is the host's.
+- vLLM 0.11.0 does not cap transformers. The image was built in October 2025, before transformers 5. With transformers 5.x, vLLM 0.11.0 fails to load the tokenizer (`all_special_tokens_extended`, seen in the PyPI check above). So never let a pip install upgrade transformers in this image.
+
+Build it, then start a shell (from the repo root, PowerShell or Git Bash):
+
+    docker compose -f env/docker/compose.yaml build label
+    docker compose -f env/docker/compose.yaml run --rm label
+
+Inside, fetch each candidate once and smoke-test it:
+
+    python scripts/fetch_llm.py --model Qwen/Qwen3-32B-AWQ
+    python scripts/fetch_llm.py --model openai/gpt-oss-20b
+    python scripts/smoke_llm.py --model Qwen/Qwen3-32B-AWQ 2>&1 | tee logs/smoke-qwen3-32b-awq.log
+    python scripts/smoke_llm.py --model openai/gpt-oss-20b 2>&1 | tee logs/smoke-gpt-oss-20b.log
+
+`fetch_llm.py` writes the weights to `weights/llm/<org>__<name>/` (git-ignored) and writes a record beside them last (`<org>__<name>.json`: repo id, the resolved commit, a sha256 per file, one hash over them). A recorded model is never downloaded again. `--verify` rehashes the files against the record. `smoke_llm.py` loads the model with a 6144-token context and answers one invented Report, alone and as a batch of 16. It prints a Markdown row: load time, GPU memory held (vLLM claims `--gpu-memory-utilization`, 0.92, of the GPU), tokens/s alone and batched, and how many answers were valid JSON. For the model's own size and the KV cache, read vLLM's `Model loading took` and `Maximum concurrency for 6,144 tokens` lines in the log. To use another GPU: `docker compose -f env/docker/compose.yaml run --rm -e CUDA_VISIBLE_DEVICES=2 label`.
 
 ## Rebuild and refreeze the lock
 

@@ -24,7 +24,8 @@ class Paths:
     `raw` and `kagglehub_cache` are `None` where Z: is unreachable. `ram_cache` is the
     RAM-backed root that Cache versions are copied to for training (`rsna.data.cache`); `None`
     outside the Training Container. `weights` holds pretrained encoder weights fetched once
-    (`rsna.models.study_model.fetch_weights`); `None` where nothing trains.
+    (`rsna.models.study_model.fetch_weights`) and, under `llm/`, the labeller's LLM weights
+    (`rsna.preprocess.llm.fetch_llm`); `None` where nothing trains.
     """
 
     profile: str

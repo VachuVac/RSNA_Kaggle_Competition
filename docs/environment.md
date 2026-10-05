@@ -75,7 +75,8 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 | `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime` (base, ADR-0006) | 4.43 GB compressed, 12.5 GB unpacked (`devel` tags are ~3.5× larger compressed: avoid) |
 | Our layer (Jupyter, timm, OpenCV, DICOM decoders, Claude Code; no Node) | 2–3 GB |
 | Writable layer, logs, BuildKit cache, WSL system distro | 3–7 GB |
-| Working total / safe allocation | ~15–20 GB / ~40 GB |
+| `vllm/vllm-openai:v0.11.0` (label image base, milestone 6) | 12.5 GB compressed (sum of its amd64 layers, 2026-10-05); unpacked not measured, expect roughly twice that |
+| Working total / safe allocation | ~15–20 GB / ~40 GB without the label image; with it, likely past ~40 GB: check "Disk: X GB used" before `build label` |
 
 ## CUDA ceiling
 

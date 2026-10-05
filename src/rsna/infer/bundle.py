@@ -6,7 +6,8 @@ no Kaggle credential). `build_bundle` writes two folders, one per dataset: the c
 package, `configs/` and the trained Cache version's `params.json`, so inference uses the
 transform parameters the model was trained on, docs/adr/0008) and the DICOM decoder wheels the
 Kaggle Runtime lacks, at the versions pinned in `env/docker/requirements.txt` and built for its
-CPython 3.12 on manylinux x86_64. Checkpoints become a third dataset once trained. Each folder
+CPython 3.12 on manylinux x86_64. `build_checkpoints_bundle` writes the third: the `best` model of
+every run unit of one or more training runs, which `rsna.infer.ensemble` loads. Each folder
 carries a marker file so the notebook finds it under `/kaggle/input` whatever the dataset is
 called or wherever Kaggle mounts it (`find_dataset`); `install_wheels` installs the wheels with
 no index and fails loudly when an installed version differs from the bundled one.
@@ -15,6 +16,7 @@ no index and fails loudly when an installed version differs from the bundled one
 import importlib
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -32,6 +34,12 @@ CODE_DATASET = "rsna-knee-code"
 WHEELS_DATASET = "rsna-knee-wheels"
 CODE_MARKER = "rsna-code-bundle.json"
 WHEELS_MARKER = "rsna-wheels-bundle.json"
+CHECKPOINTS_DATASET = "rsna-knee-checkpoints"
+CHECKPOINTS_MARKER = "rsna-checkpoints-bundle.json"
+# What a checkpoints dataset keeps of a unit's `best.pt`: the model, not the optimizer.
+BUNDLED_CHECKPOINT_KEYS = ("model_state_dict", "cfg", "epoch", "cv_auc")
+# `data` keys that are not model inputs, so ensembled runs may differ in them.
+NOT_INPUTS = ("targets",)
 REQUIREMENTS = Path("env/docker/requirements.txt")
 # pydicom decodes JPEG Lossless and JPEG 2000 through these (rsna.data.raw.decode_slice).
 DECODER_PACKAGES = ("pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg")
@@ -126,6 +134,63 @@ def build_bundle(
     log.info(
         "bundle in %s: code at %s, Cache version %s, wheels %s", out, git_commit, cache_version.name, pins
     )
+    return marker
+
+
+def build_checkpoints_bundle(run_dirs: list[Path], out: Path) -> dict:
+    """Write the checkpoints dataset folder `out/CHECKPOINTS_DATASET` and return its marker.
+
+    Every run unit (fold x seed of the run's `config.yaml`) of each run directory in `run_dirs`
+    (`checkpoints/<experiment id>/`, `rsna.train.run`) contributes its `best.pt` as
+    `<experiment id>-fold<f>-seed<s>.pt`: a dict of `BUNDLED_CHECKPOINT_KEYS` (fp32 weights, the
+    merged config, the 0-based epoch, its fold-validation macro AUC) plus `experiment`, `fold`
+    and `seed`; optimizer and scheduler state are dropped. `CHECKPOINTS_MARKER` holds the Cache
+    version the runs were trained on (`cache_version`), their shared model inputs (`data`, the
+    config's `data` section without `targets`) and one entry per unit (`file`, `experiment`,
+    `fold`, `seed`, `epoch`, `cv_auc`, null when NaN) in run then unit order. The folder is also
+    zipped as `out/<dataset>.zip` and replaced whole on a rebuild. Loads the checkpoints on the CPU.
+
+    Raises:
+        FileNotFoundError: a unit has no `best.pt` (not trained, or stopped before its first
+            epoch ended).
+        ValueError: the runs differ in their model inputs (Cache version, Slices per Series,
+            Series per Study), so one transform and one Series choice cannot serve them all.
+    """
+    import torch
+    import yaml
+
+    from rsna.train.config import CONFIG_FILE
+    from rsna.train.run import BEST_FILE, unit_dir, units
+
+    configs = {run: yaml.safe_load((run / CONFIG_FILE).read_text(encoding="utf8")) for run in run_dirs}
+    inputs = {run: _model_inputs(cfg) for run, cfg in configs.items()}
+    first = inputs[run_dirs[0]]
+    for run, data in inputs.items():
+        if differing := sorted(k for k in first.keys() | data.keys() if first.get(k) != data.get(k)):
+            raise ValueError(f"{run} and {run_dirs[0]} differ in model inputs {differing}")
+    missing = [
+        unit_dir(run, *unit) / BEST_FILE
+        for run, cfg in configs.items()
+        for unit in units(cfg)
+        if not (unit_dir(run, *unit) / BEST_FILE).is_file()
+    ]
+    if missing:
+        raise FileNotFoundError(f"no best checkpoint at {[str(p) for p in missing]}")
+
+    folder = _fresh(out / CHECKPOINTS_DATASET)
+    entries = []
+    for run, cfg in configs.items():
+        for fold, seed in units(cfg):
+            best = torch.load(unit_dir(run, fold, seed) / BEST_FILE, map_location="cpu", weights_only=False)
+            name = f"{run.name}-fold{fold}-seed{seed}.pt"
+            unit = {"experiment": run.name, "fold": fold, "seed": seed}
+            torch.save({key: best[key] for key in BUNDLED_CHECKPOINT_KEYS} | unit, folder / name)
+            cv_auc = None if math.isnan(best["cv_auc"]) else float(best["cv_auc"])
+            entries.append({"file": name, **unit, "epoch": best["epoch"], "cv_auc": cv_auc})
+    marker = {"cache_version": first["cache_version"], "data": first, "units": entries}
+    _write_json(folder / CHECKPOINTS_MARKER, marker)
+    _zip(folder)
+    log.info("checkpoints bundle in %s: %d units of %s", folder, len(entries), [r.name for r in run_dirs])
     return marker
 
 
@@ -242,6 +307,10 @@ def _zip(folder: Path) -> None:
     with zipfile.ZipFile(folder.with_suffix(".zip"), "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(p for p in folder.rglob("*") if p.is_file()):
             archive.write(path, path.relative_to(folder).as_posix())
+
+
+def _model_inputs(cfg: dict) -> dict:
+    return {key: value for key, value in cfg["data"].items() if key not in NOT_INPUTS}
 
 
 def _fresh(directory: Path) -> Path:

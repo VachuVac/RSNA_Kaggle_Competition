@@ -265,7 +265,7 @@ def run_experiment(
     """
     plan = batch_plan(cfg["train"]["global_batch"], len(devices), max_micro_batch)
     overrides = {"limit": limit, "epochs": epochs}
-    _check_resumable(cfg, run_dir, [_unit_dir(run_dir, *unit) for unit in _units(cfg)], overrides)
+    _check_resumable(cfg, run_dir, [unit_dir(run_dir, *unit) for unit in units(cfg)], overrides)
     code = code_state(paths.repo) if code is None else code
     (run_dir / STOP_FILE).unlink(missing_ok=True)
     dump_config(cfg, run_dir)
@@ -289,7 +289,8 @@ def run_experiment(
     return _launch(job)
 
 
-def _units(cfg: dict) -> list[tuple[int, int]]:
+def units(cfg: dict) -> list[tuple[int, int]]:
+    """The run units `(fold, seed)` of the merged config `cfg`, in training order."""
     return [(fold, seed) for fold in cfg["folds"] for seed in cfg["seeds"]]
 
 
@@ -343,12 +344,12 @@ def _run_rank(job: _Job, rank: _Rank) -> dict | None:
         scores = {}
         with _stop_signals(stop):
             inputs = _load_inputs(job.cfg, job.paths)
-            for fold, seed in _units(job.cfg):
-                unit_dir = _unit_dir(job.run_dir, fold, seed)
+            for fold, seed in units(job.cfg):
+                directory = unit_dir(job.run_dir, fold, seed)
                 datasets = _datasets(job.cfg, inputs, fold, seed, job.limit)
-                if _finished(unit_dir):
+                if _finished(directory):
                     log.info("fold %d seed %d: finished, skipped", fold, seed)
-                    scores[fold, seed] = _score(unit_dir, datasets[1])
+                    scores[fold, seed] = _score(directory, datasets[1])
                     continue
                 if stop():  # requested during the previous unit's last step or validation
                     log.info(
@@ -358,7 +359,7 @@ def _run_rank(job: _Job, rank: _Rank) -> dict | None:
                         seed,
                     )
                     return None
-                result = _train_unit(job, rank, unit_dir, datasets, fold=fold, seed=seed, stop=stop)
+                result = _train_unit(job, rank, directory, datasets, fold=fold, seed=seed, stop=stop)
                 if result is None:
                     log.info("stopped; rerun the same command to resume")
                     return None
@@ -443,7 +444,8 @@ def _load_inputs(cfg: dict, paths: Paths) -> _Inputs:
     )
 
 
-def _unit_dir(run_dir: Path, fold: int, seed: int) -> Path:
+def unit_dir(run_dir: Path, fold: int, seed: int) -> Path:
+    """The directory of run unit (`fold`, `seed`) inside the run directory `run_dir`."""
     return run_dir / f"fold{fold}-seed{seed}"
 
 

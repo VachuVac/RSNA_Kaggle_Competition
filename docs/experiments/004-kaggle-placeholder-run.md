@@ -6,6 +6,8 @@ Not an experiment: the first run of the Submission notebook in the Kaggle Runtim
 competition's 3-Study placeholder test set (spec stories 78–82). **Nothing is submitted to the
 competition.** The predictor is a constant per Finding (the Labelled prevalence), so the output
 scores AUC 0.5 by construction and fails check 4 of `validate-submission` (degenerate) by design.
+Since milestone 5 ticket 14 the notebook needs a third dataset, the checkpoints, and a GPU: see
+note 007 for the delta to these steps.
 
 ## Question
 

@@ -6,11 +6,13 @@ no manifest) and passed through the shared transform (`rsna.data.transform`, doc
 the parameters of the Cache version the model was trained on (`cache_transform_params`),
 decoding every Slice so the Series percentiles equal the Cache's. Series run in spawned worker
 processes, one Series per task; the predictor runs in this process once all Series of a Study
-are back. The predictor is pluggable (`Predictor`): `ConstantPredictor` now, the fold ensemble
-later. A Series that is `empty`, `constant` or fails is left out and the Study is predicted from
-the rest; a Study with no usable Series, or whose prediction fails or breaks the contract, gets
-the fallback constant and the reason is logged, so one bad Study never invalidates the
-Submission. Per-Study timing (decode, transform, model) is returned and logged with totals.
+are back, while the workers go on transforming the next Series, so decoding overlaps with the
+model. The predictor is pluggable (`Predictor`): `ConstantPredictor` or the fold ensemble
+(`rsna.infer.ensemble`). A Series that is `empty`, `constant` or fails is left out and the Study
+is predicted from the rest; a Study with no usable Series, or whose prediction fails or breaks
+the contract, gets the fallback constant and the reason is logged, so one bad Study never
+invalidates the Submission. Per-Study timing (decode, transform, model) is returned and logged
+with totals.
 """
 
 import logging

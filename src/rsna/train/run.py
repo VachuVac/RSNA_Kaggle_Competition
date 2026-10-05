@@ -88,6 +88,8 @@ PROGRESS_SECONDS = 30.0
 # Per rank. With 4 DataLoader workers (one thread each) per GPU, 3 GPUs take 15 cores (spec story
 # 46); the main process only feeds the GPU, collating happens in the workers.
 INTRA_OP_THREADS = 1
+# GPU memory freed before compiled code runs, for inductor's autotuning (`_autotune_headroom`).
+AUTOTUNE_HEADROOM_BYTES = 4 * 2**30
 log = logging.getLogger(__name__)
 
 
@@ -536,6 +538,7 @@ def _train_epoch(
     # The losses of epoch `epoch`'s steps after the first `done`, or None when `stop` ended it.
     rank, global_batch = unit.rank, job.cfg["train"]["global_batch"]
     unit.model.train()
+    _autotune_headroom(rank.device, job.cfg)
     batches = epoch_batches(len(train_ds), seed, epoch, global_batch, start_step=done)
     shards = [rank_shard(batch, rank.index, rank.world, global_batch) for batch in batches]
     # A rank past the end of a short last batch has no Studies in that step; it still takes part
@@ -853,6 +856,17 @@ def _tree_cpu_seconds(root: psutil.Process) -> float:
     return total
 
 
+def _autotune_headroom(device: torch.device, cfg: dict) -> None:
+    # Inductor autotunes a compiled kernel at its first call. A tensor the kernel overwrites that
+    # is larger than the device's peak minus current allocation is first saved to pinned host
+    # memory, and WSL2 pins only ~1 GiB per process: the first compiled step failed with "CUDA
+    # error: out of memory" (ticket 10). Allocating and freeing a block raises the peak, so the
+    # copies stay on the GPU. Called before every epoch's steps and every validation pass, since
+    # the progress log resets the peak and a new unit compiles anew.
+    if cfg["model"]["compile"] and device.type == "cuda":
+        torch.empty(AUTOTUNE_HEADROOM_BYTES, dtype=torch.uint8, device=device)
+
+
 def _init_worker(worker_id: int) -> None:
     # Ctrl-C (and a SIGTERM sent to the process group) reaches the workers too; they leave the
     # stop to the main process, which finishes the current step with them.
@@ -937,6 +951,7 @@ def _predict_shared(
     part = np.array_split(np.arange(len(dataset)), rank.world)[rank.index].tolist()
     size = job.plan.micro_batch
     batches = [[(epoch, i) for i in part[start : start + size]] for start in range(0, len(part), size)]
+    _autotune_headroom(rank.device, job.cfg)
     probs = _predict(model, _loader(dataset, batches, job, rank.device), rank.device, autocast)
     return np.concatenate(rank.gather(probs))
 

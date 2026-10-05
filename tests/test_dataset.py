@@ -1,10 +1,12 @@
 import numpy as np
 import pandas as pd
 import pytest
+from torch.utils.data import DataLoader
 
 from rsna.data.cache import write_array
 from rsna.data.dataset import (
     SERIES_TYPES,
+    Augmentation,
     StudyDataset,
     collate_studies,
     epoch_order,
@@ -183,3 +185,110 @@ def test_study_generator_draws_the_same_for_the_same_seed_epoch_and_study():
     assert study_generator(0, 2, "1.2.4").random(4).tolist() != draws
     assert study_generator(0, 3, "1.2.3").random(4).tolist() != draws
     assert study_generator(1, 2, "1.2.3").random(4).tolist() != draws
+
+
+# Every draw on, so a test sees each kind of parameter.
+TRAINING = Augmentation(
+    mirror_p=1.0, slice_jitter=1, affine_p=1.0, rotate_deg=15.0, scale=0.1, shift=0.1,
+    intensity_p=1.0, brightness=0.2, contrast=0.2, dropout_p=1.0, dropout_holes=4, dropout_size=(0.04, 0.12),
+)  # fmt: skip
+TEN_SERIES = [
+    ("A", "sag0-10", "Sagittal", 0, 10, "ok"),
+    ("A", "sag0-20", "Sagittal", 0, 20, "ok"),
+    ("A", "sag0-30", "Sagittal", 0, 30, "ok"),
+    ("A", "sag0-40", "Sagittal", 0, 40, "ok"),
+    ("A", "sag1-5", "Sagittal", 1, 5, "ok"),
+    ("A", "sag1-6", "Sagittal", 1, 6, "ok"),
+    ("A", "cor0-7", "Coronal", 0, 7, "ok"),
+    ("A", "cor1-8", "Coronal", 1, 8, "ok"),
+    ("A", "ax0-9", "Axial", 0, 9, "ok"),
+    ("A", "ax1-3", "Axial", 1, 3, "ok"),
+]
+
+
+def test_training_chooses_one_series_per_type_then_fillers_up_to_eight(tmp_path):
+    data = dataset(tmp_path, TEN_SERIES, augment=TRAINING)
+
+    for epoch in range(20):
+        chosen = data[epoch, 0]["series_ids"]
+        assert len(chosen) == 8 and len(set(chosen)) == 8
+        assert {"cor0-7", "cor1-8", "ax0-9", "ax1-3"} <= set(chosen)
+        assert {"sag1-5", "sag1-6"} & set(chosen)
+
+
+def test_training_draws_a_different_series_choice_across_epochs(tmp_path):
+    data = dataset(tmp_path, TEN_SERIES, augment=TRAINING)
+
+    choices = {tuple(sorted(data[epoch, 0]["series_ids"])) for epoch in range(20)}
+
+    assert len(choices) > 1
+
+
+def test_training_jitters_each_resampled_position_by_at_most_one_slice(tmp_path):
+    data = dataset(tmp_path, [("A", "s", "Sagittal", 0, 47, "ok")], augment=TRAINING)
+    uniform = np.arange(0, 47, 2)
+
+    positions = [data[epoch, 0]["series"][0, :, 0, 0].astype(int) for epoch in range(10)]
+
+    for drawn in positions:
+        assert np.abs(drawn - uniform).max() <= 1
+        assert (np.diff(drawn) >= 0).all()
+    assert any((drawn != uniform).any() for drawn in positions)
+
+
+def test_jittered_positions_stay_inside_the_series(tmp_path):
+    data = dataset(tmp_path, [("A", "s", "Sagittal", 0, 3, "ok")], augment=TRAINING)
+
+    for epoch in range(10):
+        drawn = data[epoch, 0]["series"][0, :, 0, 0]
+        assert drawn.min() >= 0 and drawn.max() <= 2
+
+
+def test_training_items_carry_augmentation_parameters_per_series(tmp_path):
+    series = [("A", "s1", "Sagittal", 0, 5, "ok"), ("A", "s2", "Axial", 1, 30, "ok")]
+
+    item = dataset(tmp_path, series, augment=TRAINING)[0, 0]
+
+    assert item["mirror_axis"].shape == (2,)
+    assert item["affine"].shape == (2, 4)
+    assert item["intensity"].shape == (2, 2)
+    assert item["dropout"].shape == (2, 4, 4)
+
+
+def test_evaluation_draws_nothing(tmp_path):
+    data = dataset(tmp_path, TEN_SERIES)
+
+    first, later = data[0, 0], data[7, 0]
+
+    assert first["series_ids"] == later["series_ids"]
+    assert np.array_equal(first["series"], later["series"])
+    assert not {"mirror_axis", "affine", "intensity", "dropout"} & set(first)
+
+
+def test_a_study_draws_the_same_in_any_number_of_dataloader_workers(tmp_path):
+    data = dataset(tmp_path, TEN_SERIES + [("B", "b1", "Coronal", 0, 12, "ok")], augment=TRAINING)
+    keys = [(3, 0), (3, 1), (4, 0), (4, 1)]
+
+    def batches(workers):
+        loader = DataLoader(data, batch_size=2, sampler=keys, collate_fn=collate_studies, num_workers=workers)
+        return list(loader)
+
+    for alone, shared in zip(batches(0), batches(2), strict=True):
+        for key in ("series", "series_type", "mirror_axis", "affine", "intensity", "dropout"):
+            assert alone[key].equal(shared[key]), key
+
+
+def test_collated_augmentation_parameters_are_identity_at_padding(tmp_path):
+    series = [
+        ("A", "a1", "Sagittal", 0, 5, "ok"),
+        ("B", "b1", "Sagittal", 0, 5, "ok"),
+        ("B", "b2", "Axial", 0, 5, "ok"),
+    ]
+    data = dataset(tmp_path, series, augment=TRAINING)
+
+    batch = collate_studies([data[0, 0], data[0, 1]])
+
+    assert batch["mirror_axis"][0, 1].item() == -1
+    assert batch["affine"][0, 1].tolist() == [0.0, 1.0, 0.0, 0.0]
+    assert batch["intensity"][0, 1].tolist() == [0.0, 1.0]
+    assert batch["dropout"][0, 1].abs().sum().item() == 0

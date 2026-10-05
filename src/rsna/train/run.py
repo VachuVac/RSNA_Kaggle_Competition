@@ -46,7 +46,7 @@ from torch.utils.data import DataLoader
 
 from rsna.config import Paths
 from rsna.data.cache import read_index, resolve_version
-from rsna.data.dataset import StudyDataset, collate_studies, epoch_order
+from rsna.data.dataset import AUGMENTATION_KEYS, Augmentation, StudyDataset, collate_studies, epoch_order
 from rsna.data.tables import FINDINGS, assign_folds, load_series_table, load_study_table
 from rsna.data.targets import load_targets, trained_studies
 from rsna.models.study_model import StudyModel, build_model
@@ -99,6 +99,7 @@ class _Inputs:
     cache_dir: Path
     targets: pd.DataFrame
     folds: pd.DataFrame
+    headers: pd.DataFrame
 
 
 class _StopRequest:
@@ -160,7 +161,7 @@ def run_experiment(
     with _stop_signals(stop):
         for fold, seed in units:
             unit_dir = _unit_dir(run_dir, fold, seed)
-            datasets = _datasets(cfg, inputs, fold, limit)
+            datasets = _datasets(cfg, inputs, fold, seed, limit)
             if _finished(unit_dir):
                 log.info("fold %d seed %d: finished, skipped", fold, seed)
                 scores[fold, seed] = _score(unit_dir, datasets[1])
@@ -262,6 +263,7 @@ def _load_inputs(cfg: dict, paths: Paths) -> _Inputs:
         cache_dir=cache_dir,
         targets=load_targets(paths.cache, cfg["data"]["targets"], study_table),
         folds=assign_folds(study_table, headers, cfg["cv_seed"]),
+        headers=headers,
     )
 
 
@@ -269,14 +271,19 @@ def _unit_dir(run_dir: Path, fold: int, seed: int) -> Path:
     return run_dir / f"fold{fold}-seed{seed}"
 
 
-def _datasets(cfg: dict, inputs: _Inputs, fold: int, limit: int | None) -> tuple[StudyDataset, StudyDataset]:
-    # (train, validation) of the unit validating on `fold`.
+def _datasets(
+    cfg: dict, inputs: _Inputs, fold: int, seed: int, limit: int | None
+) -> tuple[StudyDataset, StudyDataset]:
+    # (train, validation) of the unit (fold, seed); only training augments.
     weighted = trained_studies(inputs.targets)
     in_fold = inputs.folds["fold"] == fold
-    return (
-        _dataset(cfg, inputs, inputs.folds.loc[~in_fold, "StudyInstanceUID"], weighted, limit),
-        _dataset(cfg, inputs, inputs.folds.loc[in_fold, "StudyInstanceUID"], weighted, limit),
+    train = _dataset(
+        cfg, inputs, inputs.folds.loc[~in_fold, "StudyInstanceUID"], weighted, limit, seed=seed, training=True
     )
+    validation = _dataset(
+        cfg, inputs, inputs.folds.loc[in_fold, "StudyInstanceUID"], weighted, limit, seed=seed, training=False
+    )
+    return train, validation
 
 
 def _train_unit(
@@ -540,7 +547,14 @@ def _now() -> str:
 
 
 def _dataset(
-    cfg: dict, inputs: _Inputs, studies: pd.Series, weighted: set[str], limit: int | None
+    cfg: dict,
+    inputs: _Inputs,
+    studies: pd.Series,
+    weighted: set[str],
+    limit: int | None,
+    *,
+    seed: int,
+    training: bool,
 ) -> StudyDataset:
     chosen = sorted(set(studies) & weighted)[:limit]
     return StudyDataset(
@@ -551,6 +565,9 @@ def _dataset(
         inputs.targets,
         slices_per_series=cfg["data"]["slices_per_series"],
         max_series=cfg["data"]["max_series"],
+        seed=seed,
+        augment=Augmentation.from_config(cfg["augment"]) if training else None,
+        headers=inputs.headers,
     )
 
 
@@ -569,7 +586,8 @@ def _loader(
 
 
 def _model_inputs(batch: dict, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    series = to_model_input(batch["series"].to(device, non_blocking=True))
+    augmentation = {key: batch[key].to(device) for key in AUGMENTATION_KEYS if key in batch} or None
+    series = to_model_input(batch["series"].to(device, non_blocking=True), augmentation)
     return series, batch["series_type"].to(device), batch["series_mask"].to(device)
 
 

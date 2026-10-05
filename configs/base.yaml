@@ -15,6 +15,20 @@ data:
   slices_per_series: 24         # K, uniform resampling over the whole Series
   max_series: 8                 # per Study (94 % of train Studies have 8 or fewer)
 
+augment:                        # training only (rsna.data.dataset.Augmentation); evaluation draws nothing
+  mirror_p: 0.5                 # Study-level mirror across the sagittal plane, every Series together
+  slice_jitter: 1               # +- Slices per resampled position
+  affine_p: 0.5                 # per Series: shift-scale-rotate
+  rotate_deg: 15.0
+  scale: 0.1                    # 1 +- this
+  shift: 0.1                    # +- this fraction of the side
+  intensity_p: 0.5              # per Series: x * contrast + brightness, x in [0, 1]
+  brightness: 0.1               # +- this; 0.2 blacked out dark fat-suppressed Series (ticket 08)
+  contrast: 0.2                 # 1 +- this
+  dropout_p: 0.5                # per Series: coarse dropout, the same boxes on every Slice
+  dropout_holes: 4              # 1 to this many boxes
+  dropout_size: [0.04, 0.12]    # box side, fraction of the image side
+
 model:
   encoder: convnext_tiny.in12k_ft_in1k  # timm name, or `tiny` (test stand-in)
   pretrained: true              # weights from paths `weights` (scripts/fetch_weights.py)

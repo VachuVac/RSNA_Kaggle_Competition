@@ -183,12 +183,21 @@ def summarize(headers: pd.DataFrame, series_table: pd.DataFrame) -> HeaderReport
     )
 
 
+def alignment_with_patient_x(headers: pd.DataFrame) -> np.ndarray:
+    """|cosine| with patient x (left-right) of each Series' `AXES`, float `(Series, 3)`.
+
+    `headers` holds `IOP_COLUMNS`; `rows` is the row direction, `columns` the column direction,
+    `normal` their cross product. A Series without an orientation gives NaN.
+    """
+    rows_dir = headers[IOP_COLUMNS[:3]].to_numpy(np.float64)
+    columns_dir = headers[IOP_COLUMNS[3:]].to_numpy(np.float64)
+    normal = np.cross(rows_dir, columns_dir)
+    return np.abs(np.stack([rows_dir[:, 0], columns_dir[:, 0], normal[:, 0]], axis=1))
+
+
 def _alignment(oriented: pd.DataFrame, series_table: pd.DataFrame) -> pd.DataFrame:
     planes = oriented.merge(series_table[[*SERIES_KEY, "Anatomical_Plane"]], on=SERIES_KEY, how="left")
-    rows_dir = planes[IOP_COLUMNS[:3]].to_numpy()
-    columns_dir = planes[IOP_COLUMNS[3:]].to_numpy()
-    normal = np.cross(rows_dir, columns_dir)
-    along_x = np.abs(np.stack([rows_dir[:, 0], columns_dir[:, 0], normal[:, 0]], axis=1))  # (Series, axis)
+    along_x = alignment_with_patient_x(planes)
     closest = along_x.argmax(axis=1)
     out = []
     for plane, index in planes.groupby(

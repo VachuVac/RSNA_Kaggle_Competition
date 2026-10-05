@@ -8,11 +8,20 @@ contributes at most `max_series` of its Series whose Cache status is `ok`, chose
 Series Descriptor type first (`series_type`), each resampled uniformly to K Slices and returned
 memory-mapped from the Cache version as uint8 `(N, K, H, W)` (docs/adr/0009). Conversion to
 float happens on the GPU in `rsna.train.inputs`. Torch-free at module level (CLAUDE.md, Prep Env).
+
+In training (an `Augmentation` given) a Study also draws: a random Series per type and random
+fillers when it has more than `max_series`, a jitter of each resampled Slice position, the
+Study-level mirror and per-Series shift-scale-rotate, brightness/contrast and coarse dropout
+parameters. Only the parameters are drawn here, on the CPU; `rsna.train.augment` applies them on
+the GPU. The mirror flips every chosen Series of the Study together, each along its array axis
+closest to patient left-right (`mirror_axes`, from the Series header table), and is never drawn
+for a Study with a Series lacking a header. Evaluation (no `Augmentation`) draws nothing.
 """
 
 import hashlib
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -21,9 +30,46 @@ import pandas as pd
 from rsna.data.cache import read_array
 from rsna.data.tables import FINDINGS, PLANES
 from rsna.data.targets import WEIGHT_COLUMNS
+from rsna.preprocess.series_headers import IOP_COLUMNS, alignment_with_patient_x
 
 SERIES_TYPES = len(PLANES) * 2  # Anatomical_Plane x Fluid_Sensitive
+# The axis of a Series array (K, H, W) a mirror flips: Slice order, rows (H), columns (W); or none.
+MIRROR_NONE, MIRROR_SLICES, MIRROR_H, MIRROR_W = -1, 0, 1, 2
+AUGMENTATION_KEYS = ("mirror_axis", "affine", "intensity", "dropout")
+IDENTITY_AFFINE = (0.0, 1.0, 0.0, 0.0)  # degrees, scale, shift x, shift y
+IDENTITY_INTENSITY = (0.0, 1.0)  # brightness, contrast
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Augmentation:
+    """Training-time draws of a Study; the `augment` section of the experiment config.
+
+    Each `*_p` is the probability that a Series (the mirror: a Study) gets that transform; a
+    Series without it gets identity parameters. `slice_jitter`: the most Slices a resampled
+    position moves. Affine: rotation uniform in +-`rotate_deg`, scale 1 +- `scale`, shift +-`shift`
+    of the side on each axis. Intensity: `x * contrast + brightness` with brightness +-`brightness`
+    and contrast 1 +- `contrast` (x in [0, 1]). Coarse dropout: 1 to `dropout_holes` boxes whose
+    sides are uniform in `dropout_size` (fractions of the side), zeroed on every Slice.
+    """
+
+    mirror_p: float
+    slice_jitter: int
+    affine_p: float
+    rotate_deg: float
+    scale: float
+    shift: float
+    intensity_p: float
+    brightness: float
+    contrast: float
+    dropout_p: float
+    dropout_holes: int
+    dropout_size: tuple[float, float]
+
+    @classmethod
+    def from_config(cls, section: dict) -> "Augmentation":
+        """From the merged config's `augment` section (YAML lists become tuples)."""
+        return cls(**section | {"dropout_size": tuple(section["dropout_size"])})
 
 
 def series_type(plane: str, fluid_sensitive: int | bool) -> int:
@@ -48,6 +94,18 @@ def epoch_order(n_studies: int, seed: int, epoch: int) -> list[int]:
     return rng.permutation(n_studies).tolist()
 
 
+def mirror_axes(headers: pd.DataFrame) -> dict[str, int]:
+    """Per Series of the header table, the array axis a mirror flips (`MIRROR_*`).
+
+    That is the axis whose patient direction is closest to patient x (left-right): the row
+    direction runs along W, the column direction along H, their cross product (the normal) along
+    the Slices. Series whose orientation is missing are left out.
+    """
+    oriented = headers.dropna(subset=IOP_COLUMNS)
+    axes = np.array([MIRROR_W, MIRROR_H, MIRROR_SLICES])[alignment_with_patient_x(oriented).argmax(axis=1)]
+    return dict(zip(oriented["SeriesInstanceUID"], axes.tolist(), strict=True))
+
+
 def study_generator(seed: int, epoch: int, study: str) -> np.random.Generator:
     """The generator every random draw for `study` in epoch `epoch` comes from.
 
@@ -70,8 +128,13 @@ class StudyDataset:
 
     An item is a dict: `study` (UID), `series_ids` (chosen Series, in order), `series` uint8
     `(N, K, H, W)` with N <= `max_series` and K = `slices_per_series`, `series_type` int64
-    `(N,)`, `targets` and `weights` float32 `(12,)` in `FINDINGS` order. The epoch in the key
-    seeds the Study's draws (`study_generator`); the choice made here draws nothing yet.
+    `(N,)`, `targets` and `weights` float32 `(12,)` in `FINDINGS` order. With `augment` (training)
+    it also holds the drawn parameters per Series: `mirror_axis` int64 `(N,)` (`MIRROR_*`),
+    `affine` float32 `(N, 4)` (degrees, scale, shift x, shift y as fractions of the side),
+    `intensity` float32 `(N, 2)` (brightness, contrast) and `dropout` float32
+    `(N, dropout_holes, 4)` (y0, x0, height, width as fractions; unused boxes are 0). Every draw
+    comes from `study_generator(seed, epoch, Study)` with the epoch of the key. `headers` is the
+    Series header table (`SeriesInstanceUID` and its `IOP_COLUMNS`) the mirror axes come from.
     """
 
     def __init__(
@@ -84,22 +147,25 @@ class StudyDataset:
         *,
         slices_per_series: int,
         max_series: int,
+        seed: int = 0,
+        augment: Augmentation | None = None,
+        headers: pd.DataFrame | None = None,
     ) -> None:
         self.cache_dir = cache_dir
         self.slices_per_series = slices_per_series
         self.max_series = max_series
+        self.seed = seed
+        self.augment = augment
         catalog = _ok_series(series_table, cache_index)
-        chosen = {
-            study: _choose_series(group, max_series)
-            for study, group in catalog[catalog["StudyInstanceUID"].isin(set(studies))].groupby(
-                "StudyInstanceUID"
-            )
-        }
-        dropped = [s for s in studies if s not in chosen]
+        self._groups = dict(
+            tuple(catalog[catalog["StudyInstanceUID"].isin(set(studies))].groupby("StudyInstanceUID"))
+        )
+        dropped = [s for s in studies if s not in self._groups]
         if dropped:
             log.warning("%d Studies have no ok Series and are left out, e.g. %s", len(dropped), dropped[:3])
-        self.studies = [s for s in studies if s in chosen]
-        self._chosen = chosen
+        self.studies = [s for s in studies if s in self._groups]
+        self._chosen = {study: _choose_series(group, max_series) for study, group in self._groups.items()}
+        self._mirror_axes = {} if headers is None else mirror_axes(headers)
         rows = targets.set_index("StudyInstanceUID").loc[self.studies]
         self.targets = rows[list(FINDINGS)].to_numpy(np.float32)
         self.weights = rows[list(WEIGHT_COLUMNS)].to_numpy(np.float32)
@@ -108,23 +174,31 @@ class StudyDataset:
         return len(self.studies)
 
     def __getitem__(self, key: tuple[int, int]) -> dict:
-        _, index = key
+        epoch, index = key
         study = self.studies[index]
+        rng = None if self.augment is None else study_generator(self.seed, epoch, study)
         chosen = self._chosen[study]
-        series = np.stack(
-            [
-                read_array(self.cache_dir, uid)[_resample_positions(n, self.slices_per_series)]
-                for uid, n in zip(chosen["SeriesInstanceUID"], chosen["n_kept"], strict=True)
-            ]
-        )  # (N, K, H, W)
-        return {
+        if rng is not None and len(self._groups[study]) > self.max_series:
+            chosen = _draw_series(self._groups[study], self.max_series, rng)
+        k = self.slices_per_series
+        series = []
+        for uid, n in zip(chosen["SeriesInstanceUID"], chosen["n_kept"], strict=True):
+            positions = _resample_positions(n, k)
+            if rng is not None:
+                jitter = self.augment.slice_jitter
+                positions = np.sort(np.clip(positions + rng.integers(-jitter, jitter + 1, k), 0, n - 1))
+            series.append(read_array(self.cache_dir, uid)[positions])
+        item = {
             "study": study,
             "series_ids": chosen["SeriesInstanceUID"].tolist(),
-            "series": series,
+            "series": np.stack(series),  # (N, K, H, W)
             "series_type": chosen["series_type"].to_numpy(np.int64),
             "targets": self.targets[index],
             "weights": self.weights[index],
         }
+        if rng is not None:
+            item |= _draw_augmentation(item["series_ids"], self._mirror_axes, self.augment, rng)
+        return item
 
 
 def collate_studies(items: list[dict]) -> dict:
@@ -132,7 +206,9 @@ def collate_studies(items: list[dict]) -> dict:
 
     Returns torch tensors: `series` uint8 `(B, N, K, H, W)`, `series_type` int64 `(B, N)`
     (0 at padding), `series_mask` bool `(B, N)` (True for a real Series), `targets` and
-    `weights` float32 `(B, 12)`; and `study`, the list of Study UIDs.
+    `weights` float32 `(B, 12)`; and `study`, the list of Study UIDs. Training items' augmentation
+    parameters (`AUGMENTATION_KEYS`) become `(B, N, ...)` tensors with identity parameters at
+    padding.
     """
     import torch
 
@@ -146,13 +222,30 @@ def collate_studies(items: list[dict]) -> dict:
         series[b, :n] = torch.from_numpy(item["series"])
         series_type[b, :n] = torch.from_numpy(item["series_type"])
         mask[b, :n] = True
-    return {
+    batch = {
         "study": [item["study"] for item in items],
         "series": series,
         "series_type": series_type,
         "series_mask": mask,
         "targets": torch.from_numpy(np.stack([item["targets"] for item in items])),
         "weights": torch.from_numpy(np.stack([item["weights"] for item in items])),
+    }
+    if "mirror_axis" in items[0]:  # a training item
+        for key, padding in _identity(items[0]).items():
+            padded = np.broadcast_to(padding, (len(items), n_max, *padding.shape)).copy()
+            for b, item in enumerate(items):
+                padded[b, : len(item[key])] = item[key]
+            batch[key] = torch.from_numpy(padded)
+    return batch
+
+
+def _identity(item: dict) -> dict[str, np.ndarray]:
+    # The parameters of one Series that change nothing, per augmentation key of `item`.
+    return {
+        "mirror_axis": np.array(MIRROR_NONE, np.int64),
+        "affine": np.array(IDENTITY_AFFINE, np.float32),
+        "intensity": np.array(IDENTITY_INTENSITY, np.float32),
+        "dropout": np.zeros(item["dropout"].shape[1:], np.float32),
     }
 
 
@@ -175,6 +268,46 @@ def _choose_series(group: pd.DataFrame, max_series: int) -> pd.DataFrame:
     first = ranked.drop_duplicates("series_type")
     rest = ranked.drop(first.index).sort_values(["n_kept", "SeriesInstanceUID"], ascending=[False, True])
     return pd.concat([first, rest]).head(max_series)
+
+
+def _draw_series(group: pd.DataFrame, max_series: int, rng: np.random.Generator) -> pd.DataFrame:
+    # Training: a random Series of each type, then random fillers, up to max_series; in type order.
+    shuffled = group.iloc[rng.permutation(len(group))]
+    first = shuffled.drop_duplicates("series_type")
+    fillers = shuffled.drop(first.index).head(max_series - len(first))
+    return pd.concat([first, fillers]).sort_values("series_type", kind="stable")
+
+
+def _draw_augmentation(
+    series_ids: list[str], axes: dict[str, int], aug: Augmentation, rng: np.random.Generator
+) -> dict[str, np.ndarray]:
+    # Draws in a fixed order and count whatever is applied, so every draw is stable per Study.
+    n = len(series_ids)
+    mirror = rng.random() < aug.mirror_p and all(uid in axes for uid in series_ids)
+    mirror_axis = np.array([axes[uid] if mirror else MIRROR_NONE for uid in series_ids], np.int64)
+    affine = np.column_stack(
+        [
+            rng.uniform(-aug.rotate_deg, aug.rotate_deg, n),
+            1 + rng.uniform(-aug.scale, aug.scale, n),
+            rng.uniform(-aug.shift, aug.shift, (n, 2)),
+        ]
+    )
+    affine[rng.random(n) >= aug.affine_p] = IDENTITY_AFFINE
+    intensity = np.column_stack(
+        [rng.uniform(-aug.brightness, aug.brightness, n), 1 + rng.uniform(-aug.contrast, aug.contrast, n)]
+    )
+    intensity[rng.random(n) >= aug.intensity_p] = IDENTITY_INTENSITY
+    holes = np.where(rng.random(n) < aug.dropout_p, rng.integers(1, aug.dropout_holes + 1, n), 0)
+    size = rng.uniform(*aug.dropout_size, (n, aug.dropout_holes, 2))  # (height, width)
+    corner = rng.random((n, aug.dropout_holes, 2)) * (1 - size)  # (y0, x0), box inside the image
+    dropout = np.concatenate([corner, size], axis=2)
+    dropout[np.arange(aug.dropout_holes)[None, :] >= holes[:, None]] = 0
+    return {
+        "mirror_axis": mirror_axis,
+        "affine": affine.astype(np.float32),
+        "intensity": intensity.astype(np.float32),
+        "dropout": dropout.astype(np.float32),
+    }
 
 
 def _resample_positions(n_slices: int, k: int) -> np.ndarray:

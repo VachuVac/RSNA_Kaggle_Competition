@@ -19,7 +19,7 @@ from rsna.data.cache import write_array, write_index, write_params
 from rsna.data.tables import FINDINGS
 from rsna.data.targets import WEIGHT_COLUMNS, labelled_only_targets, write_targets
 from rsna.data.transform import TransformParams
-from rsna.preprocess.series_headers import HEADER_TABLE_FILE
+from rsna.preprocess.series_headers import HEADER_TABLE_FILE, IOP_COLUMNS
 from rsna.train.config import load_config
 from rsna.train.metrics import AucResult, macro_auc
 from rsna.train.run import CodeState, RunRefusedError, experiment_report, run_experiment
@@ -27,6 +27,7 @@ from rsna.train.run import CodeState, RunRefusedError, experiment_report, run_ex
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "train.py"
 VERSION = "s256-mmpad-p005-995"
 STUDIES = [f"s{i}" for i in range(10)]
+ORIENTATION = {"Sagittal": [0, 1, 0, 0, 0, -1], "Coronal": [1, 0, 0, 0, 0, -1]}  # ImageOrientationPatient
 UNWEIGHTED = "s9"  # Report-only, so every weight is 0; its Cache arrays are absent
 EXPERIMENT = f"""
 paths_profile: synthetic
@@ -80,12 +81,16 @@ def write_world(root: Path) -> None:
         "Anatomical_Plane",
     ]
     pd.DataFrame(series, columns=columns).to_csv(tables / "train_series.csv", index=False)
+    series_uids = [row[1] for row in series]
     pd.DataFrame(columns=columns).to_csv(tables / "test_series.csv", index=False)
     write_index(
         directory,
         pd.DataFrame(index, columns=["StudyInstanceUID", "SeriesInstanceUID", "status", "n_kept", "array"]),
     )
-    headers = pd.DataFrame({"StudyInstanceUID": STUDIES, "SeriesInstanceUID": STUDIES, "PatientID": STUDIES})
+    headers = pd.DataFrame(
+        [[uid.split(".")[0], uid, uid.split(".")[0], *ORIENTATION[uid.split(".")[1]]] for uid in series_uids],
+        columns=["StudyInstanceUID", "SeriesInstanceUID", "PatientID", *IOP_COLUMNS],
+    )
     headers.to_parquet(root / "cache" / HEADER_TABLE_FILE)
     write_targets(labelled_only_targets(study_table), root / "cache", "tiny", study_table)
 

@@ -35,8 +35,12 @@ _Avoid_: unlabelled, weak
 **Report**:
 The free-text radiology report in `train.csv`, in one of several languages. Training-time only; absent at test time.
 
+**Report Status**:
+What a Report says about one Finding: `present`, `absent`, `uncertain` (hedged, such as "possible" or "cannot be excluded") or `not mentioned`. Read against the Finding definitions, not decided per Report by whoever reads it.
+_Avoid_: mention, extraction result
+
 **Derived Label**:
-A 0/1 value for a Finding produced from a Report rather than by annotation.
+A 0/1 value for a Finding produced from a Report's Report Status rather than by annotation. An `uncertain` status yields no Derived Label.
 _Avoid_: pseudo-label, silver label
 
 **Training Target**:

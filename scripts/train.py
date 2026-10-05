@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     where.add_argument("--device", default=None, help="one device for this process, e.g. cpu or cuda:1")
     parser.add_argument("--workers", type=int, default=4, help="DataLoader worker processes per GPU")
-    parser.add_argument("--max-micro-batch", type=int, default=2, help="Studies per forward pass")
+    parser.add_argument("--max-micro-batch", type=int, default=4, help="Studies per forward pass")
     parser.add_argument("--paths", type=Path, default=DEFAULT_PATHS_YAML, help="paths YAML (tests only)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)

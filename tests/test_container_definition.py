@@ -192,6 +192,12 @@ def test_claude_code_is_pinned_without_auto_update():
     assert re.search(r"DISABLE_AUTOUPDATER=1\b", dockerfile())
 
 
+def test_image_has_a_cxx_compiler_for_torch_compile():
+    # Inductor builds CPU-side C++ even for a GPU model; the base image has only gcc (ticket 10).
+    apt = re.search(r"apt-get install[^\n]*", dockerfile()).group(0)
+    assert "g++" in apt.split()
+
+
 def test_ruff_matches_the_pre_commit_revision():
     pre_commit = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf8"))
     rev = next(r["rev"] for r in pre_commit["repos"] if r["repo"].endswith("/ruff-pre-commit"))

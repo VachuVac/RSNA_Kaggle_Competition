@@ -16,9 +16,9 @@ def seed_everything(seed: int, deterministic: bool) -> None:
     """Seed `random`, numpy and torch (all devices) with `seed`.
 
     `deterministic` turns on `torch.use_deterministic_algorithms` (with the cuBLAS workspace
-    setting it needs); slower, for debugging a metric. `cudnn.benchmark` stays off either way: the
-    encoder's batch is the packed real Series, whose count changes from step to step, and
-    autotuning every new shape cost ~40 s per shape on an A5000 (docs/adr/0009).
+    setting it needs); slower, for debugging a metric. `cudnn.benchmark` stays off either way:
+    even on the encoder's one fixed chunk shape it cost 56 s and ran slower afterwards
+    (docs/adr/0009).
     """
     random.seed(seed)
     np.random.seed(seed)

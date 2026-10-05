@@ -10,6 +10,7 @@ TINY = {
     "grad_checkpointing": False,
     "gru_hidden": 8,
     "attention_hidden": 4,
+    "encoder_chunk": None,
 }
 
 
@@ -45,3 +46,27 @@ def test_padding_series_do_not_change_the_logits(model):
     padded = model(padded_series, torch.tensor([[0, 3, 5]]), torch.tensor([[True, True, False]]))
 
     torch.testing.assert_close(padded, alone)
+
+
+def test_encoder_chunks_do_not_change_the_logits(model):
+    series = torch.rand(2, 3, 24, 16, 16)
+    types = torch.tensor([[0, 2, 4], [1, 3, 0]])
+    mask = torch.tensor([[True, True, True], [True, True, False]])
+    whole = model(series, types, mask)
+
+    torch.manual_seed(0)
+    chunked = build_model(TINY | {"encoder_chunk": 32}, weights_dir=None).eval()
+
+    torch.testing.assert_close(chunked(series, types, mask), whole)
+
+
+def test_the_encoder_sees_one_batch_size_whatever_the_series_count():
+    model = build_model(TINY | {"encoder_chunk": 32}, weights_dir=None)
+    seen = set()
+    model.encoder.register_forward_hook(lambda module, args, output: seen.add(args[0].shape[0]))
+
+    for n in (1, 2, 5):
+        types, mask = torch.zeros(1, n, dtype=torch.long), torch.ones(1, n, dtype=torch.bool)
+        model(torch.rand(1, n, 24, 16, 16), types, mask)
+
+    assert seen == {32}

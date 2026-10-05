@@ -36,6 +36,7 @@ model:
   grad_checkpointing: true
   gru_hidden: 256               # per direction; a Series token is twice this
   attention_hidden: 128         # attention-MIL over Slices
+  encoder_chunk: 96             # images per encoder call, last one padded: one cuDNN shape (note 006)
   compile: true                 # torch.compile of the encoder
 
 train:

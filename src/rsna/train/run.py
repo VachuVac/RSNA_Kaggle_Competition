@@ -579,7 +579,8 @@ class _Unit:
         self.progress = _Progress(where, steps_per_epoch, self.device, job.cpu_root) if rank.writer else None
         self.model = build_model(cfg["model"], job.paths.weights).to(self.device)
         if cfg["model"]["compile"]:
-            self.model.encoder.compile(dynamic=True)
+            # Fixed encoder chunks give one batch shape; without them it changes every step.
+            self.model.encoder.compile(dynamic=cfg["model"]["encoder_chunk"] is None)
         encoder = self.model.encoder.parameters()
         head = [p for n, p in self.model.named_parameters() if not n.startswith("encoder.")]
         self.optimizer = torch.optim.AdamW(

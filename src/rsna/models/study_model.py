@@ -5,10 +5,12 @@ A shared 2D Slice encoder sees each resampled Slice with its two neighbours as 3
 one token, to which a learned Series Descriptor type embedding is added; 12 learnable Finding
 queries cross-attend over a Study's Series tokens (key padding mask) and give one logit each
 (`docs/research/models.md` §8, docs/adr/0009). The encoder runs only on real Series, packed
-across the batch. The encoder is a timm model whose pretrained weights are read from a local file
-(`fetch_weights` writes it once, `configs/paths.yaml` `weights`), or `tiny`, a small stand-in for
-tests. Nothing here holds batch statistics, so splitting a batch into micro-batches is the same
-update. Input preparation (uint8 -> float) is `rsna.train.inputs`'s.
+across the batch, in chunks of a fixed number of images with the last chunk padded, so its batch
+shape never changes: each new shape costs cuDNN ~20 s on an A5000 (note 006). The encoder is a
+timm model whose pretrained weights are read from a local file (`fetch_weights` writes it once,
+`configs/paths.yaml` `weights`), or `tiny`, a small stand-in for tests. Nothing here holds batch
+statistics, so splitting a batch into micro-batches is the same update and padding images never
+change a real one's features. Input preparation (uint8 -> float) is `rsna.train.inputs`'s.
 """
 
 import os
@@ -33,10 +35,18 @@ class StudyModel(nn.Module):
     so they do not change the logits. Every Study needs at least one real Series.
     """
 
-    def __init__(self, encoder: nn.Module, n_features: int, gru_hidden: int, attention_hidden: int) -> None:
+    def __init__(
+        self,
+        encoder: nn.Module,
+        n_features: int,
+        gru_hidden: int,
+        attention_hidden: int,
+        encoder_chunk: int | None = None,
+    ) -> None:
         super().__init__()
         token = 2 * gru_hidden
         self.encoder = encoder
+        self.encoder_chunk = encoder_chunk
         self.gru = nn.GRU(n_features, gru_hidden, batch_first=True, bidirectional=True)
         self.slice_attention = nn.Sequential(
             nn.Linear(token, attention_hidden), nn.Tanh(), nn.Linear(attention_hidden, 1)
@@ -51,7 +61,7 @@ class StudyModel(nn.Module):
         """Logits `(B, 12)` in `FINDINGS` order; shapes as in the class docstring."""
         b, n, k = series.shape[:3]
         real = series[mask]  # (M, K, H, W), M real Series in the batch
-        features = self.encoder(neighbour_channels(real).flatten(0, 1))  # (M * K, F)
+        features = self._encode(neighbour_channels(real).flatten(0, 1))  # (M * K, F)
         hidden, _ = self.gru(features.unflatten(0, (real.shape[0], k)))  # (M, K, 2G)
         attention = torch.softmax(self.slice_attention(hidden), dim=1)  # (M, K, 1)
         pooled = (attention * hidden).sum(dim=1)  # (M, 2G)
@@ -63,6 +73,16 @@ class StudyModel(nn.Module):
             queries, tokens, tokens, key_padding_mask=~mask, need_weights=False
         )  # (B, 12, 2G)
         return (attended * self.finding_weight).sum(dim=-1) + self.finding_bias
+
+    def _encode(self, images: torch.Tensor) -> torch.Tensor:
+        # (I, 3, H, W) -> (I, F), in `encoder_chunk`-image calls with the last one zero-padded. No
+        # layer mixes images (no batch statistics), so the padding never changes a real feature.
+        if self.encoder_chunk is None:
+            return self.encoder(images)
+        n, chunk = images.shape[0], self.encoder_chunk
+        padding = images.new_zeros((-n % chunk, *images.shape[1:]))
+        chunks = torch.cat([images, padding]).split(chunk)
+        return torch.cat([self.encoder(part) for part in chunks])[:n]
 
 
 def neighbour_channels(series: torch.Tensor) -> torch.Tensor:
@@ -83,7 +103,8 @@ def build_model(model_cfg: dict, weights_dir: Path | None) -> StudyModel:
 
     Keys: `encoder` (a timm model name or `tiny`), `pretrained` (load the encoder's weights from
     `weights_file(weights_dir, encoder)`), `drop_path_rate`, `grad_checkpointing`, `gru_hidden`
-    (per direction), `attention_hidden`.
+    (per direction), `attention_hidden`, `encoder_chunk` (images per encoder call; `None`: all
+    at once).
 
     Raises:
         FileNotFoundError: `pretrained` is set and the weights file is absent; run
@@ -96,7 +117,13 @@ def build_model(model_cfg: dict, weights_dir: Path | None) -> StudyModel:
         encoder = _timm_encoder(name, model_cfg, weights_dir)
         n_features = encoder.num_features
         encoder.set_grad_checkpointing(bool(model_cfg["grad_checkpointing"]))
-    return StudyModel(encoder, n_features, model_cfg["gru_hidden"], model_cfg["attention_hidden"])
+    return StudyModel(
+        encoder,
+        n_features,
+        model_cfg["gru_hidden"],
+        model_cfg["attention_hidden"],
+        model_cfg["encoder_chunk"],
+    )
 
 
 def weights_file(weights_dir: Path, encoder: str) -> Path:

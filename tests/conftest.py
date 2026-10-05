@@ -184,3 +184,52 @@ def write_cache_version(
 @pytest.fixture
 def make_cache_version():
     return write_cache_version
+
+
+def write_run(
+    run_dir: Path,
+    folds: list[int],
+    *,
+    slices: int = 4,
+    max_series: int = 2,
+    cache_version: str = CACHE_VERSION,
+    model=None,
+    missing_best: tuple[int, ...] = (),
+) -> dict:
+    """A run directory as `rsna.train.run` leaves it, with the `tiny` encoder; returns its config.
+
+    Units are (fold, seed 0) for `folds`; each has `last.pt` (epoch 3) and `best.pt` (epoch 1,
+    fold-validation macro AUC 0.5 + fold / 10) unless its fold is in `missing_best`. `model(cfg,
+    fold)` gives a unit's model (default: a freshly built one).
+    """
+    # torch only here: the Prep Env runs tests that import this file and has no torch.
+    import torch
+
+    from rsna.models.study_model import build_model
+    from rsna.train.config import dump_config, load_base
+    from rsna.train.run import BEST_FILE, CHECKPOINT_FILE, unit_dir
+
+    cfg = load_base()
+    cfg["folds"], cfg["seeds"] = list(folds), [0]
+    cfg["data"] |= {"targets": "tiny", "cache_version": cache_version,
+                    "slices_per_series": slices, "max_series": max_series}  # fmt: skip
+    cfg["model"] |= {"encoder": "tiny", "pretrained": False, "encoder_chunk": 8, "compile": False,
+                     "gru_hidden": 8, "attention_hidden": 4}  # fmt: skip
+    dump_config(cfg, run_dir)
+    for fold in folds:
+        state = (model(cfg, fold) if model else build_model(cfg["model"], None)).state_dict()
+        directory = unit_dir(run_dir, fold, 0)
+        directory.mkdir(parents=True)
+        for name, epoch in ((CHECKPOINT_FILE, 3), (BEST_FILE, 1)):
+            if name == BEST_FILE and fold in missing_best:
+                continue
+            checkpoint = {"epoch": epoch, "step_in_epoch": 4, "model_state_dict": state, "cfg": cfg,
+                          "cv_auc": 0.5 + fold / 10, "optimizer_state_dict": {"state": {}},
+                          "scheduler_state_dict": {}, "history": []}  # fmt: skip
+            torch.save(checkpoint, directory / name)
+    return cfg
+
+
+@pytest.fixture
+def make_run():
+    return write_run

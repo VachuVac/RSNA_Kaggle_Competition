@@ -24,11 +24,9 @@ from rsna.infer.bundle import (
     install_wheels,
 )
 from rsna.infer.submission import validate_submission
-from rsna.models.study_model import build_model
-from rsna.train.config import dump_config, load_base
-from rsna.train.run import BEST_FILE, CHECKPOINT_FILE, unit_dir
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = "s256-mmpad-p005-995"  # the default Cache version of the run fixture
 SMOKE_RUN = "006-smoke-3gpu"
 REQUIREMENTS = """\
 # a comment
@@ -252,30 +250,10 @@ def test_wheels_already_installed_at_their_versions_are_not_reinstalled(tmp_path
     assert install_wheels(tmp_path) == {"pylibjpeg": "2.1.0"}
 
 
-def write_tiny_run(run_dir, folds, *, cache_version="s256-mmpad-p005-995", missing_best=()):
-    # A run directory as rsna.train.run leaves it: the merged config and a `best.pt` per unit.
-    cfg = load_base()
-    cfg["folds"], cfg["seeds"] = list(folds), [0]
-    cfg["data"] |= {"targets": "tiny", "cache_version": cache_version}
-    cfg["model"] |= {"encoder": "tiny", "pretrained": False, "compile": False}
-    dump_config(cfg, run_dir)
-    state = build_model(cfg["model"], None).state_dict()
-    for fold in folds:
-        directory = unit_dir(run_dir, fold, 0)
-        directory.mkdir(parents=True)
-        for name, epoch in ((CHECKPOINT_FILE, 3), (BEST_FILE, 1)):
-            if name == BEST_FILE and fold in missing_best:
-                continue
-            checkpoint = {"epoch": epoch, "step_in_epoch": 4, "model_state_dict": state, "cfg": cfg,
-                          "cv_auc": 0.5 + fold / 10, "optimizer_state_dict": {"state": {}},
-                          "scheduler_state_dict": {}, "history": []}  # fmt: skip
-            torch.save(checkpoint, directory / name)
+def test_checkpoints_folder_holds_the_best_model_of_every_unit_and_no_optimizer_state(tmp_path, make_run):
+    make_run(tmp_path / "006-smoke", folds=[0, 1])
 
-
-def test_checkpoints_folder_holds_the_best_model_of_every_unit_and_no_optimizer_state(tmp_path):
-    write_tiny_run(tmp_path / "006-smoke", folds=[0, 1])
-
-    marker = build_checkpoints_bundle([tmp_path / "006-smoke"], tmp_path / "bundle")
+    marker = build_checkpoints_bundle([tmp_path / "006-smoke"], tmp_path / "bundle", cache_version=VERSION)
 
     folder = tmp_path / "bundle" / CHECKPOINTS_DATASET
     assert listed(folder) == ["006-smoke-fold0-seed0.pt", "006-smoke-fold1-seed0.pt", CHECKPOINTS_MARKER]
@@ -291,16 +269,29 @@ def test_checkpoints_folder_holds_the_best_model_of_every_unit_and_no_optimizer_
     assert (tmp_path / "bundle" / f"{CHECKPOINTS_DATASET}.zip").is_file()
 
 
-def test_a_unit_without_a_best_checkpoint_is_refused(tmp_path):
-    write_tiny_run(tmp_path / "006-smoke", folds=[0, 1], missing_best=[1])
+def test_a_unit_without_a_best_checkpoint_is_refused(tmp_path, make_run):
+    make_run(tmp_path / "006-smoke", folds=[0, 1], missing_best=(1,))
 
     with pytest.raises(FileNotFoundError, match="fold1-seed0"):
-        build_checkpoints_bundle([tmp_path / "006-smoke"], tmp_path / "bundle")
+        build_checkpoints_bundle([tmp_path / "006-smoke"], tmp_path / "bundle", cache_version=VERSION)
+    assert not (tmp_path / "bundle" / CHECKPOINTS_DATASET).exists()
 
 
-def test_runs_on_different_cache_versions_are_not_bundled_together(tmp_path):
-    write_tiny_run(tmp_path / "005-a", folds=[0])
-    write_tiny_run(tmp_path / "006-b", folds=[0], cache_version="s384-mmpad-p005-995")
+def test_runs_trained_on_different_inputs_are_not_bundled_together(tmp_path, make_run):
+    make_run(tmp_path / "005-a", folds=[0])
+    make_run(tmp_path / "006-b", folds=[0], slices=6)
 
-    with pytest.raises(ValueError, match="cache_version"):
-        build_checkpoints_bundle([tmp_path / "005-a", tmp_path / "006-b"], tmp_path / "bundle")
+    with pytest.raises(ValueError, match="slices_per_series"):
+        build_checkpoints_bundle(
+            [tmp_path / "005-a", tmp_path / "006-b"], tmp_path / "bundle", cache_version=VERSION
+        )
+
+
+def test_checkpoints_on_another_cache_version_than_the_code_are_refused_before_writing(tmp_path, make_run):
+    make_run(tmp_path / "006-smoke", folds=[0])
+
+    with pytest.raises(ValueError, match="s384-mmpad-p005-995"):
+        build_checkpoints_bundle(
+            [tmp_path / "006-smoke"], tmp_path / "bundle", cache_version="s384-mmpad-p005-995"
+        )
+    assert not (tmp_path / "bundle").exists()

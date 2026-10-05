@@ -20,10 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import torch
 
-from rsna.data.dataset import choose_series, resample_positions, series_type
+from rsna.data.dataset import evaluation_item
 from rsna.infer.bundle import CHECKPOINTS_MARKER
 from rsna.infer.predict import SeriesInput
 from rsna.models.study_model import StudyModel, build_model
@@ -117,8 +116,6 @@ class FoldEnsemble:
         Raises:
             ValueError: `series` is empty, or a Series Descriptor has an unknown plane.
         """
-        if not series:
-            raise ValueError("a Study needs at least one usable Series")
         batch = self._batch(series)
         if self._threads is None:
             results = [_predict_on(device, placed, batch) for device, placed in self._placement.items()]
@@ -135,26 +132,14 @@ class FoldEnsemble:
 
     def _batch(self, series: list[SeriesInput]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # One Study as an evaluation batch: uint8 (1, N, K, H, W), types (1, N), mask (1, N).
-        catalog = pd.DataFrame(
-            {
-                "SeriesInstanceUID": [s.series for s in series],
-                "series_type": [
-                    series_type(s.descriptor["Anatomical_Plane"], s.descriptor["Fluid_Sensitive"])
-                    for s in series
-                ],
-                "n_kept": [s.array.shape[0] for s in series],
-            }
+        item = evaluation_item(
+            [s.descriptor | {"SeriesInstanceUID": s.series} for s in series],
+            {s.series: s.array for s in series},
+            slices_per_series=self.slices_per_series,
+            max_series=self.max_series,
         )
-        chosen = choose_series(catalog, self.max_series)
-        arrays = {s.series: s.array for s in series}
-        stack = np.stack(
-            [
-                arrays[uid][resample_positions(n, self.slices_per_series)]
-                for uid, n in zip(chosen["SeriesInstanceUID"], chosen["n_kept"], strict=True)
-            ]
-        )  # (N, K, H, W)
-        types = torch.from_numpy(chosen["series_type"].to_numpy(np.int64))[None]
-        return torch.from_numpy(stack)[None], types, torch.ones(types.shape, dtype=torch.bool)
+        types = torch.from_numpy(item["series_type"])[None]
+        return torch.from_numpy(item["series"])[None], types, torch.ones(types.shape, dtype=torch.bool)
 
 
 def _predict_on(

@@ -21,7 +21,7 @@ for a Study with a Series lacking a header. Evaluation (no `Augmentation`) draws
 
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -187,7 +187,7 @@ class StudyDataset:
         if dropped:
             log.warning("%d Studies have no ok Series and are left out, e.g. %s", len(dropped), dropped[:3])
         self.studies = [s for s in studies if s in self._groups]
-        self._chosen = {study: choose_series(group, max_series) for study, group in self._groups.items()}
+        self._chosen = {study: _choose_series(group, max_series) for study, group in self._groups.items()}
         self._mirror_axes = {} if headers is None else mirror_axes(headers)
         rows = targets.set_index("StudyInstanceUID").loc[self.studies]
         self.targets = rows[list(FINDINGS)].to_numpy(np.float32)
@@ -206,7 +206,7 @@ class StudyDataset:
         k = self.slices_per_series
         series = []
         for uid, n in zip(chosen["SeriesInstanceUID"], chosen["n_kept"], strict=True):
-            positions = resample_positions(n, k)
+            positions = _resample_positions(n, k)
             if rng is not None:
                 jitter = self.augment.slice_jitter
                 positions = np.sort(np.clip(positions + rng.integers(-jitter, jitter + 1, k), 0, n - 1))
@@ -222,6 +222,45 @@ class StudyDataset:
         if rng is not None:
             item |= _draw_augmentation(item["series_ids"], self._mirror_axes, self.augment, rng)
         return item
+
+
+def evaluation_item(
+    descriptors: Sequence[Mapping[str, object]],
+    arrays: Mapping[str, np.ndarray],
+    *,
+    slices_per_series: int,
+    max_series: int,
+) -> dict:
+    """One Study as `StudyDataset` evaluates it, from Series arrays held in memory (inference).
+
+    `descriptors` are the Study's usable Series as rows of the Series table
+    (`SeriesInstanceUID`, `Anatomical_Plane`, `Fluid_Sensitive`), `arrays` their `(S, H, W)`
+    uint8 transform outputs by `SeriesInstanceUID`. The same Series choice and K positions as an
+    evaluation item; returns `series_ids`, `series` uint8 `(N, K, H, W)` and `series_type`
+    int64 `(N,)`.
+
+    Raises:
+        ValueError: `descriptors` is empty, or a Series Descriptor has an unknown plane.
+    """
+    if not descriptors:
+        raise ValueError("a Study needs at least one usable Series")
+    catalog = pd.DataFrame(
+        {
+            "SeriesInstanceUID": [d["SeriesInstanceUID"] for d in descriptors],
+            "series_type": [series_type(d["Anatomical_Plane"], d["Fluid_Sensitive"]) for d in descriptors],
+            "n_kept": [arrays[d["SeriesInstanceUID"]].shape[0] for d in descriptors],
+        }
+    )
+    chosen = _choose_series(catalog, max_series)
+    series = [
+        arrays[uid][_resample_positions(n, slices_per_series)]
+        for uid, n in zip(chosen["SeriesInstanceUID"], chosen["n_kept"], strict=True)
+    ]
+    return {
+        "series_ids": chosen["SeriesInstanceUID"].tolist(),
+        "series": np.stack(series),  # (N, K, H, W)
+        "series_type": chosen["series_type"].to_numpy(np.int64),
+    }
 
 
 def collate_studies(items: list[dict]) -> dict:
@@ -282,14 +321,9 @@ def _ok_series(series_table: pd.DataFrame, cache_index: pd.DataFrame) -> pd.Data
     return catalog[["StudyInstanceUID", "SeriesInstanceUID", "series_type", "n_kept"]]
 
 
-def choose_series(group: pd.DataFrame, max_series: int) -> pd.DataFrame:
-    """The evaluation choice of a Study's Series: at most `max_series` rows of `group`.
-
-    `group` holds one Study's usable Series (`SeriesInstanceUID`, `series_type`, `n_kept`).
-    Deterministic: sorted by type, longest first (UID breaks ties); over `max_series`, one per
-    type first, then the longest of the rest. Evaluation and inference (`rsna.infer.ensemble`)
-    both choose with it.
-    """
+def _choose_series(group: pd.DataFrame, max_series: int) -> pd.DataFrame:
+    # Deterministic: by type, longest first (UID breaks ties); over max_series, one per type
+    # first, then the longest of the rest.
     ranked = group.sort_values(["series_type", "n_kept", "SeriesInstanceUID"], ascending=[True, False, True])
     if len(ranked) <= max_series:
         return ranked
@@ -338,6 +372,6 @@ def _draw_augmentation(
     }
 
 
-def resample_positions(n_slices: int, k: int) -> np.ndarray:
-    """`k` Slice indices int64 `(k,)` spread evenly from the first to the last, rounded half up."""
+def _resample_positions(n_slices: int, k: int) -> np.ndarray:
+    # K indices spread evenly from the first to the last Slice, rounded half up.
     return np.floor(np.linspace(0, n_slices - 1, k) + 0.5).astype(np.int64)

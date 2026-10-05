@@ -62,14 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     datasets = [CODE_DATASET, WHEELS_DATASET]
     if args.experiment:
         runs = [paths.checkpoints / experiment for experiment in args.experiment]
-        checkpoints = build_checkpoints_bundle(runs, out)
-        if checkpoints["cache_version"] != marker["cache_version"]:
-            print(
-                f"error: the checkpoints were trained on Cache version {checkpoints['cache_version']}, "
-                f"the code bundles {marker['cache_version']}; pass --version",
-                file=sys.stderr,
-            )
-            return 1
+        checkpoints = build_checkpoints_bundle(runs, out, cache_version=marker["cache_version"])
         for unit in checkpoints["units"]:
             print(f"  {unit['file']}: epoch {unit['epoch']}, fold-validation macro AUC {unit['cv_auc']}")
         datasets.append(CHECKPOINTS_DATASET)

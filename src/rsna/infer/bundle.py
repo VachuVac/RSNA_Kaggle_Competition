@@ -137,7 +137,7 @@ def build_bundle(
     return marker
 
 
-def build_checkpoints_bundle(run_dirs: list[Path], out: Path) -> dict:
+def build_checkpoints_bundle(run_dirs: list[Path], out: Path, *, cache_version: str) -> dict:
     """Write the checkpoints dataset folder `out/CHECKPOINTS_DATASET` and return its marker.
 
     Every run unit (fold x seed of the run's `config.yaml`) of each run directory in `run_dirs`
@@ -149,12 +149,15 @@ def build_checkpoints_bundle(run_dirs: list[Path], out: Path) -> dict:
     config's `data` section without `targets`) and one entry per unit (`file`, `experiment`,
     `fold`, `seed`, `epoch`, `cv_auc`, null when NaN) in run then unit order. The folder is also
     zipped as `out/<dataset>.zip` and replaced whole on a rebuild. Loads the checkpoints on the CPU.
+    `cache_version` is the Cache version name whose `params.json` the code dataset carries; the
+    runs must have been trained on it. Nothing is written when anything is refused.
 
     Raises:
         FileNotFoundError: a unit has no `best.pt` (not trained, or stopped before its first
             epoch ended).
         ValueError: the runs differ in their model inputs (Cache version, Slices per Series,
-            Series per Study), so one transform and one Series choice cannot serve them all.
+            Series per Study), so one transform and one Series choice cannot serve them all, or
+            they were trained on another Cache version than `cache_version`.
     """
     import torch
     import yaml
@@ -168,6 +171,11 @@ def build_checkpoints_bundle(run_dirs: list[Path], out: Path) -> dict:
     for run, data in inputs.items():
         if differing := sorted(k for k in first.keys() | data.keys() if first.get(k) != data.get(k)):
             raise ValueError(f"{run} and {run_dirs[0]} differ in model inputs {differing}")
+    if first["cache_version"] != cache_version:
+        raise ValueError(
+            f"{run_dirs[0]} was trained on Cache version {first['cache_version']}, the code bundle "
+            f"carries {cache_version}"
+        )
     missing = [
         unit_dir(run, *unit) / BEST_FILE
         for run, cfg in configs.items()

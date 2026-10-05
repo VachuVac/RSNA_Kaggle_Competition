@@ -18,53 +18,35 @@ from rsna.infer.bundle import CHECKPOINTS_DATASET, build_checkpoints_bundle
 from rsna.infer.ensemble import FoldEnsemble
 from rsna.infer.predict import SeriesInput, predict_submission
 from rsna.models.study_model import build_model
-from rsna.train.config import dump_config, load_base
 from rsna.train.inputs import to_model_input
-from rsna.train.run import BEST_FILE, unit_dir
+from rsna.train.run import unit_dir
 
 CPU = [torch.device("cpu")]
+CACHE_VERSION = "s256-mmpad-p005-995"
 FALLBACK = (0.5,) * 12
 
 
-def tiny_config(folds=(0, 1), *, slices=4, max_series=2):
-    cfg = load_base()
-    cfg["folds"], cfg["seeds"] = list(folds), [0]
-    cfg["data"] |= {"targets": "tiny", "slices_per_series": slices, "max_series": max_series}
-    cfg["model"] |= {"encoder": "tiny", "pretrained": False, "encoder_chunk": 8, "compile": False}
-    cfg["model"] |= {"gru_hidden": 8, "attention_hidden": 4}
-    return cfg
-
-
-def write_run(run_dir, cfg, models):
-    # One `best.pt` per unit (fold, seed 0), holding `models[fold]`'s weights.
-    dump_config(cfg, run_dir)
-    for fold, model in models.items():
-        directory = unit_dir(run_dir, fold, 0)
-        directory.mkdir(parents=True)
-        checkpoint = {"epoch": 2, "step_in_epoch": 4, "model_state_dict": model.state_dict(), "cfg": cfg,
-                      "cv_auc": 0.5 + fold / 10, "optimizer_state_dict": {}, "history": []}  # fmt: skip
-        torch.save(checkpoint, directory / BEST_FILE)
-
-
-def constant_model(cfg, probability):
+def constant_models(probabilities):
     # finding_weight starts at 0, so the logits are finding_bias whatever the input.
-    model = build_model(cfg["model"], None)
-    with torch.no_grad():
-        model.finding_bias.fill_(math.log(probability / (1 - probability)))
+    def model(cfg, fold):
+        built = build_model(cfg["model"], None)
+        with torch.no_grad():
+            built.finding_bias.fill_(math.log(probabilities[fold] / (1 - probabilities[fold])))
+        return built
+
     return model
 
 
-def random_model(cfg, seed):
-    torch.manual_seed(seed)
-    model = build_model(cfg["model"], None)
+def random_model(cfg, fold):
+    torch.manual_seed(3)
+    built = build_model(cfg["model"], None)
     with torch.no_grad():
-        model.finding_weight.normal_()
-    return model
+        built.finding_weight.normal_()
+    return built
 
 
-def load_ensemble(tmp_path, cfg, models):
-    write_run(tmp_path / "run", cfg, models)
-    build_checkpoints_bundle([tmp_path / "run"], tmp_path / "bundle")
+def load_ensemble(tmp_path, runs):
+    build_checkpoints_bundle(runs, tmp_path / "bundle", cache_version=CACHE_VERSION)
     return FoldEnsemble.load(tmp_path / "bundle" / CHECKPOINTS_DATASET, CPU)
 
 
@@ -78,20 +60,20 @@ def ramp(n_slices, offset=0):
     return (np.arange(n_slices, dtype=np.uint8)[:, None, None] + offset).repeat(8, 1).repeat(8, 2)
 
 
-def test_the_ensemble_averages_the_folds_probabilities(tmp_path):
-    cfg = tiny_config()
-    ensemble = load_ensemble(tmp_path, cfg, {0: constant_model(cfg, 0.2), 1: constant_model(cfg, 0.6)})
+def test_the_ensemble_averages_the_folds_probabilities(tmp_path, make_run):
+    make_run(tmp_path / "run", [0, 1], model=constant_models({0: 0.2, 1: 0.6}))
+    ensemble = load_ensemble(tmp_path, [tmp_path / "run"])
 
     values = ensemble("1", [series_input("1.1", "Sagittal", 1, ramp(5))])
 
     np.testing.assert_allclose(values, [0.4] * 12, atol=1e-6)
 
 
-def test_the_ensemble_matches_the_training_evaluation_of_the_same_arrays(tmp_path):
+def test_the_ensemble_matches_the_training_evaluation_of_the_same_arrays(tmp_path, make_run):
     # Three Series of two types and max_series 2: the evaluation choice keeps the longest of the
     # first type and the one of the second; K positions resample each to 4 Slices.
-    cfg = tiny_config(folds=[0])
-    model = random_model(cfg, seed=3)
+    cfg = make_run(tmp_path / "run", [0], model=random_model)
+    model = random_model(cfg, 0)
     arrays = {"1.1": ramp(9), "1.2": ramp(6, offset=50), "1.3": ramp(12, offset=100)}
     planes = {"1.1": ("Sagittal", 1), "1.2": ("Sagittal", 1), "1.3": ("Coronal", 0)}
     directory = cache.version_dir(tmp_path / "cache", TransformParams())
@@ -115,16 +97,17 @@ def test_the_ensemble_matches_the_training_evaluation_of_the_same_arrays(tmp_pat
                 torch.ones((1, len(item["series_ids"])), dtype=torch.bool),
             )
         )[0].numpy()
-    ensemble = load_ensemble(tmp_path, cfg, {0: model})
+    ensemble = load_ensemble(tmp_path, [tmp_path / "run"])
 
     values = ensemble("1", [series_input(uid, *planes[uid], arrays[uid]) for uid in arrays])
 
     np.testing.assert_allclose(values, expected, rtol=0, atol=1e-6)
 
 
-def test_an_all_empty_study_gets_the_fallback_with_the_ensemble(tmp_path, make_dicom):
-    cfg = tiny_config()
-    ensemble = load_ensemble(tmp_path, cfg, {0: constant_model(cfg, 0.2), 1: constant_model(cfg, 0.6)})
+def test_an_all_empty_study_gets_the_fallback_with_the_ensemble(tmp_path, make_dicom, make_run):
+    # Study 2's only Slice does not decode, so its one Series comes out `empty`.
+    make_run(tmp_path / "run", [0, 1], model=constant_models({0: 0.2, 1: 0.6}))
+    ensemble = load_ensemble(tmp_path, [tmp_path / "run"])
     raw = tmp_path / "raw"
     for i in range(3):
         path = slice_path(raw, "test", "1", "1.1", f"1.1.{i}")
@@ -148,21 +131,10 @@ def test_an_all_empty_study_gets_the_fallback_with_the_ensemble(tmp_path, make_d
     assert result.studies.set_index("StudyInstanceUID").loc["2", "fallback_reason"] != ""
 
 
-def test_runs_trained_on_different_inputs_are_not_bundled_together(tmp_path):
-    cfg, other = tiny_config(folds=[0]), tiny_config(folds=[0], slices=6)
-    write_run(tmp_path / "005-a", cfg, {0: constant_model(cfg, 0.2)})
-    write_run(tmp_path / "006-b", other, {0: constant_model(other, 0.2)})
-
-    with pytest.raises(ValueError, match="slices_per_series"):
-        build_checkpoints_bundle([tmp_path / "005-a", tmp_path / "006-b"], tmp_path / "bundle")
-
-
-def test_runs_with_the_same_inputs_make_one_ensemble(tmp_path):
-    cfg = tiny_config(folds=[0])
-    write_run(tmp_path / "005-a", cfg, {0: constant_model(cfg, 0.2)})
-    write_run(tmp_path / "006-b", cfg, {0: constant_model(cfg, 0.6)})
-    build_checkpoints_bundle([tmp_path / "005-a", tmp_path / "006-b"], tmp_path / "bundle")
-    ensemble = FoldEnsemble.load(tmp_path / "bundle" / CHECKPOINTS_DATASET, CPU)
+def test_runs_with_the_same_inputs_make_one_ensemble(tmp_path, make_run):
+    make_run(tmp_path / "005-a", [0], model=constant_models({0: 0.2}))
+    make_run(tmp_path / "006-b", [0], model=constant_models({0: 0.6}))
+    ensemble = load_ensemble(tmp_path, [tmp_path / "005-a", tmp_path / "006-b"])
 
     values = ensemble("1", [series_input("1.1", "Sagittal", 1, ramp(5))])
 
@@ -177,7 +149,7 @@ def test_the_ensemble_matches_the_smoke_runs_validation_predictions_on_cache_stu
     run_dir = paths.checkpoints / "006-smoke-3gpu"
     if not run_dir.is_dir() or not torch.cuda.is_available():
         pytest.skip(f"needs CUDA and the smoke run at {run_dir}")
-    marker = build_checkpoints_bundle([run_dir], tmp_path)
+    marker = build_checkpoints_bundle([run_dir], tmp_path, cache_version=CACHE_VERSION)
     ensemble = FoldEnsemble.load(tmp_path / CHECKPOINTS_DATASET, [torch.device("cuda", 0)])
     directory = cache.version_dir(paths.cache, TransformParams())
     ok = cache.read_index(directory).query("status == 'ok'")["SeriesInstanceUID"]

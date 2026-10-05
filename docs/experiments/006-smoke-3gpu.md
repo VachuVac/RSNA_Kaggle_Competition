@@ -27,7 +27,11 @@ Each fix was found by this ticket's runs and committed before the 006 run.
 
 ## Throughput (fold 0, 720 train Studies, one epoch)
 
-These runs used a scratch Training Target version in which every train Study is weighted (random labels, kept outside `cache/`), because labelled-only epochs are only 4 steps long. Settings: 3 GPUs, chunks of 96, from RAM, `--limit 720 --epochs 1`, steady-state progress lines.
+Labelled-only epochs are only 4 steps long, so these runs used a scratch setup kept out of `cache/` and `configs/exp/`.
+- **Training Targets**: `labelled-only`, with every Report-only Study given a weight of 1 on every Finding and random 0/1 values (`numpy.random.default_rng(0)`), written by `write_targets` as version `dummy-throughput` under a scratch Cache root. That root symlinks `tables/`, `series_headers.parquet` and the Cache v1 directory to `/workspace/cache`.
+- **Paths**: a copy of `configs/paths.yaml` whose `container` profile points `cache`, `tables` and `checkpoints` at the scratch root, passed with `--paths`.
+- **Config**: `folds: [0]`, `data.targets: dummy-throughput`, plus `model.compile: false` for the compile-off rows.
+- **Run**: `python scripts/train.py --config <scratch>/9NN-throughput-….yaml --paths <scratch>/paths.yaml --epochs 1 --limit 720 [--max-micro-batch N] [--workers N]`, at commits `0341c54` (compile off) and `7dab1c2` (compile on). Values below are from the steady-state progress lines.
 
 | compile | micro-batch × accumulation | workers / GPU | Studies/s | data wait | GPU peak (rank 0) | CPU cores |
 |---|---|---|---|---|---|---|
@@ -40,7 +44,7 @@ Ticket 07's demo, before these changes (compile off, unchunked, micro-batch 2, f
 
 **Compile and warm-up per process**: about 70 s from the launch to the first step. That is ~20 s to load the tables, Cache index and Training Targets, then ~45 s for the first compiled step (fold 0: 46 s; after the resume: 43 s). The first validation compiles the evaluation graph, which adds ~15–20 s. Later units in the same process do not compile again (fold 1's epoch 0 took 15 s).
 
-**A Derived-Label fold** (~3 526 train and ~881 validation Studies) at 10.4 Studies/s: ~5.7 min of training and ~0.6 min of validation, so **~6.3 min per epoch**. That is ~65 min per 10-epoch unit, ~5.5 h for 5 folds and ~2.2 h for the two extra noise-floor seeds. Ticket 07's estimate was 19 min per epoch and ~16 h for 5 folds.
+**A Derived-Label fold** (~3 526 train and ~881 validation Studies) is an extrapolation from these rates, not a measured epoch: at 10.4 Studies/s, ~5.7 min of training and ~0.6 min of validation, so **~6.3 min per epoch**. That is ~65 min per 10-epoch unit, ~5.5 h for 5 folds and ~2.2 h for the two extra noise-floor seeds. Ticket 07's estimate was 19 min per epoch and ~16 h for 5 folds.
 
 ## The 006 run
 
@@ -52,8 +56,8 @@ python scripts/train.py --config configs/exp/006-smoke-3gpu.yaml      # segment 
 
 - Segment 1 (256 s): fold 0 finished; fold 1 logged `stopped (STOP) at epoch 4 step 1, saved` and the script exited 0.
 - Segment 2 (511 s): `fold 0 seed 0: finished, skipped`, then `fold 1 seed 0: resuming at epoch 4 step 1/4`, and folds 1–4 finished. No traceback in either segment.
-- Labelled-only epochs (46–47 train Studies, 4 steps) took 10–12 s each after the first one, which took 61–66 s. Data wait is 15 % in these short epochs and 34–36 % in the first step of a unit, because workers restart every epoch. Long epochs show 2–3 %. Peak GPU memory was 9.0–10.7 GiB. CPU: 3 cores in steady state, 4–5 while workers start.
-- Train loss fell from 0.693 to ~0.60 within 3 epochs in every fold, like the compile-off runs. The scalar (RGB-averaged) input normalisation from ticket 05 shows no visible harm in the first epochs, although 46 Studies cannot show a small effect.
+- Labelled-only epochs (46–47 train Studies, 4 steps) took 10–16 s each after a process's first epoch, which took 61–66 s. Data wait is 15 % in these short epochs and 34–36 % in the first step of a unit, because workers restart every epoch. Long epochs show 2–3 %. Peak GPU memory (rank 0, per progress line) was 6.6–10.7 GiB. CPU: 3 cores in steady state, 4–5 while workers start.
+- Train loss fell from 0.693 to ~0.60–0.61 within 3 epochs in folds 0, 2, 3 and 4, like the compile-off runs; fold 1 settled at ~0.62. The scalar (RGB-averaged) input normalisation from ticket 05 shows no visible harm in the first epochs, although 46 Studies cannot show a small effect.
 
 | Fold | macro AUC (final epoch) | per-Finding notes |
 |---|---|---|
@@ -69,9 +73,9 @@ python scripts/train.py --config configs/exp/006-smoke-3gpu.yaml      # segment 
 
 - `--max-micro-batch` **4** (was 2). It is ~7 % faster than 2 and peaks at 9.0 GiB with compile (12.3 GiB without) of the A5000's 24 GiB. On 3 GPUs this means micro-batch 4 × accumulation 1.
 - `--workers` stays **4** per GPU. 2 performed the same from RAM; 4 leaves margin for a larger Cache (384²) or heavier sampling. CPU use stays at ~3 cores, far under the 16-core budget.
-- `model.compile: true` stays, with `encoder_chunk: 96` (static shapes).
+- `model.compile: true` stays, with `encoder_chunk: 96` (static shapes). The autotune headroom needs 4 GiB of free GPU memory for a moment at each epoch's start and each validation pass.
 - **No mid-epoch periodic checkpoints**: a real epoch is ~6.3 min, well under ~15 min. A clean stop already saves mid-epoch, and a crash loses at most one epoch.
 
 ## Conclusion
 
-Keep. The loop, 3-GPU training, compile, the RAM Cache, a clean stop and a resume all work on the real machine. Throughput is ~3.5× ticket 07's, so a 5-fold Derived-Label baseline fits in about 5.5 h. Next: ticket 14 (model in the Submission notebook) and ticket 15 (baseline and noise floor) once Derived Labels v0 exist. The Cache-in-RAM decision is ADR-0010.
+Keep. The loop, 3-GPU training, compile, the RAM Cache, a clean stop and a resume all work on the real machine. Throughput is ~3.5× ticket 07's, so a 5-fold Derived-Label baseline fits in about 5.5 h. For ticket 14 (inference, one Study at a time), the fixed chunk costs more: ~130 images pad to 192, ~48 % extra encoder work, so inference may want a smaller chunk or several Studies per call. Next: ticket 14 (model in the Submission notebook) and ticket 15 (baseline and noise floor) once Derived Labels v0 exist. The Cache-in-RAM decision is ADR-0010.

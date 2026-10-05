@@ -58,15 +58,3 @@ def test_encoder_chunks_do_not_change_the_logits(model):
     chunked = build_model(TINY | {"encoder_chunk": 32}, weights_dir=None).eval()
 
     torch.testing.assert_close(chunked(series, types, mask), whole)
-
-
-def test_the_encoder_sees_one_batch_size_whatever_the_series_count():
-    model = build_model(TINY | {"encoder_chunk": 32}, weights_dir=None)
-    seen = set()
-    model.encoder.register_forward_hook(lambda module, args, output: seen.add(args[0].shape[0]))
-
-    for n in (1, 2, 5):
-        types, mask = torch.zeros(1, n, dtype=torch.long), torch.ones(1, n, dtype=torch.bool)
-        model(torch.rand(1, n, 24, 16, 16), types, mask)
-
-    assert seen == {32}

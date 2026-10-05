@@ -538,7 +538,7 @@ def _train_epoch(
     # The losses of epoch `epoch`'s steps after the first `done`, or None when `stop` ended it.
     rank, global_batch = unit.rank, job.cfg["train"]["global_batch"]
     unit.model.train()
-    _autotune_headroom(rank.device, job.cfg)
+    _autotune_headroom(rank.device, job.cfg["model"]["compile"])
     batches = epoch_batches(len(train_ds), seed, epoch, global_batch, start_step=done)
     shards = [rank_shard(batch, rank.index, rank.world, global_batch) for batch in batches]
     # A rank past the end of a short last batch has no Studies in that step; it still takes part
@@ -856,14 +856,16 @@ def _tree_cpu_seconds(root: psutil.Process) -> float:
     return total
 
 
-def _autotune_headroom(device: torch.device, cfg: dict) -> None:
+def _autotune_headroom(device: torch.device, compiled: bool) -> None:
     # Inductor autotunes a compiled kernel at its first call. A tensor the kernel overwrites that
     # is larger than the device's peak minus current allocation is first saved to pinned host
-    # memory, and WSL2 pins only ~1 GiB per process: the first compiled step failed with "CUDA
-    # error: out of memory" (ticket 10). Allocating and freeing a block raises the peak, so the
-    # copies stay on the GPU. Called before every epoch's steps and every validation pass, since
-    # the progress log resets the peak and a new unit compiles anew.
-    if cfg["model"]["compile"] and device.type == "cuda":
+    # memory, and WSL2 pins only ~1 GiB per process, so the copy fails with "CUDA error: out of
+    # memory". Allocating and freeing a block raises the peak to at least the current allocation
+    # plus the block, so the copies stay on the GPU; it needs that much free GPU memory for a
+    # moment. Kernels first run in a process's first training step and first validation pass,
+    # and the progress log resets the peak in between, so this runs before every epoch's steps
+    # and every validation pass (an allocation from the cache, once warm).
+    if compiled and device.type == "cuda":
         torch.empty(AUTOTUNE_HEADROOM_BYTES, dtype=torch.uint8, device=device)
 
 
@@ -951,7 +953,7 @@ def _predict_shared(
     part = np.array_split(np.arange(len(dataset)), rank.world)[rank.index].tolist()
     size = job.plan.micro_batch
     batches = [[(epoch, i) for i in part[start : start + size]] for start in range(0, len(part), size)]
-    _autotune_headroom(rank.device, job.cfg)
+    _autotune_headroom(rank.device, job.cfg["model"]["compile"])
     probs = _predict(model, _loader(dataset, batches, job, rank.device), rank.device, autocast)
     return np.concatenate(rank.gather(probs))
 

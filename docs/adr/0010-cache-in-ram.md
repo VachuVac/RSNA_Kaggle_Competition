@@ -10,7 +10,7 @@ Training reads the Cache (ADR-0008) at random: every step memory-maps a few Seri
 **Measured**:
 - First copy (ticket 09, 2026-10-02): 24 389 files, 53.75 GB in 371 s (145 MB/s). Second measurement after a rebuild (ticket 10, 2026-10-05): 345 s (156 MB/s). A rerun on a complete copy takes 63 s, all of it the size check against `D:`.
 - Read back from RAM: 53.72 GB in 18.4 s (2.9 GB/s), ~50× the `D:` rate.
-- Footprint: 51 GB of the 70 GB `tmpfs`, beside the 64 GB `shm_size`; 115 GB of the VM's ~283 GB even if both fill. The 19 GB left fits a second, smaller Cache version only. A 384² Cache (~118 GB) fits the VM but needs a bigger cap (and probably a smaller `shm`); a 512² one (~210 GB) does not fit.
+- Footprint: 51 GB of the 70 GB `tmpfs`, beside the 64 GB `shm_size`; 134 GB of the VM's ~283 GB if both fill to their caps. The 19 GB left fits a second, smaller Cache version only. A 384² Cache (~118 GB) fits the VM but needs a bigger cap (and probably a smaller `shm`); a 512² one (~210 GB) does not fit.
 - In training (note 006): data wait is 2–3 % of step time at 7.5–10.4 Studies/s on 3 GPUs, with 4 workers per GPU (2 do as well) and ~3 CPU cores in total. Reading from `D:`, the ticket 07 demo waited 19–26 % of step time at ~3 Studies/s. A Derived-Label epoch reads ~30 GB (5.4 Series × 24 Slices × 64 KB ≈ 8.5 MB per Study), which at `D:`'s ~150 MB/s is ~3.3 min of the ~6.3 min epoch, before any per-file latency.
 
 **Considered options**:

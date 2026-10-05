@@ -4,8 +4,7 @@
 # the repo is bind-mounted at /workspace by compose.yaml.
 FROM pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime@sha256:b85566342b86d13a67712e9315d40cdc2dad7f8d86df1aff3831f80835edbcca
 
-# g++: torch.compile's inductor builds CPU-side C++ even for a GPU model, and the base has only gcc
-# (InvalidCxxCompiler at the first compiled step, milestone 5 ticket 10).
+# g++: torch.compile's inductor builds CPU-side C++ even for a GPU model, and the base has only gcc.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git curl jq ripgrep ca-certificates procps less g++ \
     && rm -rf /var/lib/apt/lists/*

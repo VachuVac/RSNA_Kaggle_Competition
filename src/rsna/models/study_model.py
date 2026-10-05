@@ -6,7 +6,7 @@ one token, to which a learned Series Descriptor type embedding is added; 12 lear
 queries cross-attend over a Study's Series tokens (key padding mask) and give one logit each
 (`docs/research/models.md` §8, docs/adr/0009). The encoder runs only on real Series, packed
 across the batch, in chunks of a fixed number of images with the last chunk padded, so its batch
-shape never changes: each new shape costs cuDNN ~20 s on an A5000 (note 006). The encoder is a
+shape never changes: each new shape costs cuDNN ~24 s on an A5000 (note 006). The encoder is a
 timm model whose pretrained weights are read from a local file (`fetch_weights` writes it once,
 `configs/paths.yaml` `weights`), or `tiny`, a small stand-in for tests. Nothing here holds batch
 statistics, so splitting a batch into micro-batches is the same update and padding images never
@@ -32,7 +32,8 @@ class StudyModel(nn.Module):
     """Series `(B, N, K, H, W)` float, types `(B, N)` int64, mask `(B, N)` bool -> logits `(B, 12)`.
 
     `mask` is True for a real Series; padding Series are never encoded and never attended to,
-    so they do not change the logits. Every Study needs at least one real Series.
+    so they do not change the logits. Every Study needs at least one real Series. The encoder
+    sees `encoder_chunk` images per call, the last call zero-padded (`None`: all at once).
     """
 
     def __init__(
@@ -41,7 +42,7 @@ class StudyModel(nn.Module):
         n_features: int,
         gru_hidden: int,
         attention_hidden: int,
-        encoder_chunk: int | None = None,
+        encoder_chunk: int | None,
     ) -> None:
         super().__init__()
         token = 2 * gru_hidden

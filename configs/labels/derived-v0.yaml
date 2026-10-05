@@ -1,0 +1,20 @@
+# Derived Labels v0 (milestone 6): labeller config read by rsna.preprocess.report_status.
+# The file stem names the Derived Label version and the Training Target version it is written as.
+# `???` values are chosen by ticket 05 (model choice on the dev split) before the full pass.
+model:
+  id: ???        # Hugging Face id of the open-weights model, fetched once into weights/
+  revision: ???  # commit hash of that model repo
+  sha256: ???    # hash of the fetched weights (spec story 12)
+definitions: v0  # Finding definitions version; it fixes the prompt, so a prompt change is a new one
+decoding:
+  temperature: 0.0  # greedy (spec story 13)
+  max_tokens: 1024
+  max_attempts: 3   # a Study with no valid answer after these is uncertain on every Finding
+# Report Status -> (value, weight) of the Training Target, each 0 or 1 (spec story 9).
+mapping:
+  present: {value: 1, weight: 1}
+  absent: {value: 0, weight: 1}
+  not mentioned: {value: 0, weight: 1}
+  uncertain: {value: 0, weight: 0}
+# Findings given weight 0 on every Report-only Study (those failing on the dev split).
+weight_zero: []

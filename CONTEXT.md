@@ -36,11 +36,11 @@ _Avoid_: unlabelled, weak
 The free-text radiology report in `train.csv`, in one of several languages. Training-time only; absent at test time.
 
 **Report Status**:
-What a Report says about one Finding: `present`, `absent`, `uncertain` (hedged, such as "possible" or "cannot be excluded") or `not mentioned`. Read against the Finding definitions, not decided per Report by whoever reads it.
+What a Report says about one Finding: `present`, `absent`, `uncertain` (hedged, such as "possible" or "cannot be excluded") or `not mentioned`. Read by the local labeller model against the Finding definitions, not decided per Report by whoever reads it; every status but `not mentioned` comes with a short evidence phrase, kept only under `cache/`. A Report with no valid answer after the retries gets `uncertain` on every Finding, without evidence.
 _Avoid_: mention, extraction result
 
 **Derived Label**:
-A 0/1 value for a Finding produced from a Report's Report Status rather than by annotation. An `uncertain` status yields no Derived Label.
+A 0/1 value for a Finding produced from a Report's Report Status rather than by annotation, for a Report-only Study only: `present` → 1, `absent` and `not mentioned` → 0. An `uncertain` status yields no Derived Label (weight 0). A Derived Label version is named by its labeller config (`configs/labels/<version>.yaml`), which fixes this mapping and may give a Finding weight 0 on every Report-only Study; it is written as the Training Target version of the same name, in which Labelled Studies keep their annotation.
 _Avoid_: pseudo-label, silver label
 
 **Training Target**:

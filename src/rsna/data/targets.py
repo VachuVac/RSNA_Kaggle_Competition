@@ -119,9 +119,19 @@ def targets_path(cache: Path, name: str) -> Path:
     Raises:
         ValueError: `name` is not a plain file name (letters, digits, `.`, `_`, `-`).
     """
+    validate_version_name(name)
+    return cache / TARGETS_DIR / f"{name}{TARGETS_SUFFIX}"
+
+
+def validate_version_name(name: str) -> None:
+    """Refuse a Training Target version name that is not a plain file name.
+
+    Raises:
+        ValueError: `name` has a character other than letters, digits, `.`, `_`, `-`, or starts
+            with `.`, `_` or `-`.
+    """
     if not _VERSION_NAME.match(name):
         raise ValueError(f"Training Target version name {name!r} must match {_VERSION_NAME.pattern}")
-    return cache / TARGETS_DIR / f"{name}{TARGETS_SUFFIX}"
 
 
 def write_targets(targets: pd.DataFrame, cache: Path, name: str, study_table: pd.DataFrame) -> Path:

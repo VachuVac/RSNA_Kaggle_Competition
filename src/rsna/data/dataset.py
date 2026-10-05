@@ -1,7 +1,8 @@
 """Study-level training data: which Series and Slices of a Study a model sees, as uint8.
 
 Owns the Study Dataset, its collate function and the determinism contract of training: the
-epoch order comes from (seed, epoch) (`epoch_order`) and every random draw for a Study from a
+epoch order comes from (seed, epoch) (`epoch_order`, cut into global batches and shared out over
+DDP ranks by `epoch_batches` and `rank_shard`) and every random draw for a Study from a
 generator seeded by (seed, epoch, Study) (`study_generator`), so the number of GPUs, the
 micro-batch size and the DataLoader workers never change what a Study looks like. A Study
 contributes at most `max_series` of its Series whose Cache status is `ok`, chosen one per
@@ -92,6 +93,28 @@ def epoch_order(n_studies: int, seed: int, epoch: int) -> list[int]:
     """
     rng = np.random.default_rng(np.random.SeedSequence([seed, epoch]))
     return rng.permutation(n_studies).tolist()
+
+
+def epoch_batches(
+    n_studies: int, seed: int, epoch: int, global_batch: int, *, start_step: int = 0
+) -> list[list[int]]:
+    """The global batches of epoch `epoch` from optimizer step `start_step` (0-based) on.
+
+    `epoch_order` cut into consecutive runs of `global_batch` Study indices; the last may be
+    shorter. Starting at a step skips the batches a stopped unit already trained on.
+    """
+    order = epoch_order(n_studies, seed, epoch)
+    return [order[i : i + global_batch] for i in range(start_step * global_batch, n_studies, global_batch)]
+
+
+def rank_shard(batch: list[int], rank: int, world: int, global_batch: int) -> list[int]:
+    """The Studies of global batch `batch` that DDP rank `rank` of `world` trains on.
+
+    Rank r takes positions [r * global_batch / world, (r + 1) * global_batch / world), so a short
+    last batch leaves the trailing ranks fewer Studies or none. `world` divides `global_batch`.
+    """
+    share = global_batch // world
+    return batch[rank * share : (rank + 1) * share]
 
 
 def mirror_axes(headers: pd.DataFrame) -> dict[str, int]:

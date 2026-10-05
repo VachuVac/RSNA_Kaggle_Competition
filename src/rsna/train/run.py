@@ -18,18 +18,25 @@ when a run starts.
 
 A unit trains on the Studies outside its fold that have some Training Target weight > 0 and
 validates on those inside it; a Study whose weights are all 0 is never read. One optimizer step
-sees `global_batch` Studies, split into micro-batches whose loss is normalised by the weight sum
-of the whole global batch, so the micro-batch size never changes the update. Loss, metric and
-input preparation live in `rsna.train.loss`, `rsna.train.metrics` and `rsna.train.inputs`.
+sees `global_batch` Studies, shared out over the devices and split on each into micro-batches
+(`batch_plan`) whose loss is normalised by the weight sum of the whole global batch, so the device
+count and the micro-batch size never change the update. Several devices run as spawned DDP ranks:
+the gradients of every rank are summed before each step, all ranks agree on a stop after the same
+step, and rank 0 alone writes files and the progress log (a line about every 30 s: throughput,
+data-wait share, GPU memory, CPU cores of the whole process tree). Loss, metric and input
+preparation live in `rsna.train.loss`, `rsna.train.metrics` and `rsna.train.inputs`.
 """
 
 import copy
+import faulthandler
 import json
 import logging
 import math
 import os
 import signal
+import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -38,15 +45,25 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pandas as pd
+import psutil
 import torch
+import torch.distributed as dist
 import yaml
 from torch.utils.data import DataLoader
 
 from rsna.config import Paths
 from rsna.data.cache import read_index, resolve_version
-from rsna.data.dataset import AUGMENTATION_KEYS, Augmentation, StudyDataset, collate_studies, epoch_order
+from rsna.data.dataset import (
+    AUGMENTATION_KEYS,
+    Augmentation,
+    StudyDataset,
+    collate_studies,
+    epoch_batches,
+    rank_shard,
+)
 from rsna.data.tables import FINDINGS, assign_folds, load_series_table, load_study_table
 from rsna.data.targets import load_targets, trained_studies
 from rsna.models.study_model import StudyModel, build_model
@@ -66,6 +83,11 @@ PREDICTIONS_DIR = "predictions"
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
 STOP_FILE = "STOP"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+PROGRESS_SECONDS = 30.0
+# Per rank. With 4 DataLoader workers (one thread each) per GPU, 3 GPUs take 15 cores (spec story
+# 46); the main process only feeds the GPU, collating happens in the workers.
+INTRA_OP_THREADS = 1
 log = logging.getLogger(__name__)
 
 
@@ -102,31 +124,113 @@ class _Inputs:
     headers: pd.DataFrame
 
 
+@dataclass(frozen=True)
+class BatchPlan:
+    """How a global batch is split over devices and forward passes.
+
+    `per_rank` Studies per device, in micro-batches of `micro_batch` Studies, `accumulation` of
+    them per optimizer step.
+    """
+
+    per_rank: int
+    micro_batch: int
+    accumulation: int
+
+
+def batch_plan(global_batch: int, gpus: int, max_micro_batch: int | None = None) -> BatchPlan:
+    """Split `global_batch` Studies over `gpus` devices, at most `max_micro_batch` per forward pass.
+
+    The micro-batch is the largest divisor of `global_batch / gpus` not above the cap (default:
+    no cap), and accumulation makes up the rest, so every device count trains the same.
+
+    Raises:
+        ValueError: `gpus` does not divide `global_batch`.
+    """
+    if gpus < 1 or global_batch % gpus:
+        raise ValueError(f"{gpus} GPUs cannot share a global batch of {global_batch} Studies equally")
+    per_rank = global_batch // gpus
+    cap = min(per_rank, max_micro_batch or per_rank)
+    micro_batch = max(d for d in range(1, cap + 1) if per_rank % d == 0)
+    return BatchPlan(per_rank, micro_batch, per_rank // micro_batch)
+
+
+@dataclass(frozen=True)
+class _Rank:
+    # One DDP rank, or the only process (world 1: every collective is the identity).
+    index: int
+    world: int
+    device: torch.device
+
+    @property
+    def writer(self) -> bool:
+        return self.index == 0
+
+    def any_rank(self, flag: bool) -> bool:
+        if self.world == 1:
+            return flag
+        value = torch.tensor([float(flag)], device=self.device)
+        dist.all_reduce(value, op=dist.ReduceOp.MAX)
+        return bool(value.item())
+
+    def sum_over_ranks(self, tensor: torch.Tensor) -> None:
+        if self.world > 1:
+            dist.all_reduce(tensor)
+
+    def gather(self, array: np.ndarray) -> list[np.ndarray]:
+        if self.world == 1:
+            return [array]
+        arrays: list = [None] * self.world
+        dist.all_gather_object(arrays, array)
+        return arrays
+
+    def barrier(self) -> None:
+        if self.world > 1:
+            dist.barrier(device_ids=[self.device.index] if self.device.type == "cuda" else None)
+
+
+@dataclass(frozen=True)
+class _Job:
+    # What every rank of a run needs; picklable, so spawned ranks receive it whole.
+    cfg: dict
+    run_dir: Path
+    paths: Paths
+    devices: list[torch.device]
+    plan: BatchPlan
+    limit: int | None
+    epochs: int
+    workers: int
+    segment: dict  # recorded in each unit's history: code state, overrides, runtime flags
+    log_file: Path | None
+    cpu_root: int  # pid whose process tree the progress log measures
+
+
 class _StopRequest:
-    # Set by SIGINT / SIGTERM (`_stop_signals`) or by the STOP file; polled after every step.
-    def __init__(self, stop_file: Path) -> None:
-        self.stop_file = stop_file
+    # Set by SIGINT / SIGTERM (`_stop_signals`) or by the STOP file, which only rank 0 reads;
+    # polled at the same points on every rank, which agree on the answer.
+    def __init__(self, stop_file: Path, rank: _Rank) -> None:
+        self.stop_file, self.rank = stop_file, rank
         self.signal: str | None = None
 
     def __call__(self) -> bool:
-        return self.signal is not None or self.stop_file.exists()
+        return self.rank.any_rank(self.signal is not None or (self.rank.writer and self.stop_file.exists()))
 
     @property
     def reason(self) -> str:
-        return self.signal or STOP_FILE
+        return self.signal or (STOP_FILE if self.stop_file.exists() else "a signal to another rank")
 
 
 def run_experiment(
     cfg: dict,
     run_dir: Path,
     paths: Paths,
-    device: torch.device,
+    devices: list[torch.device],
     *,
     limit: int | None = None,
     epochs: int | None = None,
     workers: int = 0,
     max_micro_batch: int | None = None,
     code: CodeState | None = None,
+    log_file: Path | None = None,
 ) -> dict | None:
     """Train every (fold, seed) unit of the merged config `cfg` into `run_dir`; return the report.
 
@@ -135,10 +239,16 @@ def run_experiment(
     (for the folds) from `paths`. Writes the merged config, each unit's files and the report
     (module docstring). Finished units are skipped and unfinished ones resumed from `last.pt`,
     mid-epoch at the saved step. `limit` keeps the first `limit` train and validation Studies (by
-    UID) of each unit and `epochs` overrides the config's, for smoke tests. `workers` DataLoader
-    processes per loader; `max_micro_batch` caps the Studies per forward pass (default: the
-    global batch). Neither changes the result. Overrides, runtime flags and `code` (default: the
-    state of `paths.repo`) are recorded in each unit's history.
+    UID) of each unit and `epochs` overrides the config's, for smoke tests.
+
+    One device trains in this process. Several are data-parallel ranks spawned here, one per
+    device (NCCL for CUDA with `NCCL_CUMEM_ENABLE=0`, note 001; gloo for CPU), `INTRA_OP_THREADS`
+    torch threads each; a SIGINT or SIGTERM to this process writes the `STOP` file for them, and a
+    second SIGINT kills them. `workers` DataLoader
+    processes per device; `max_micro_batch` caps the Studies per forward pass (`batch_plan`).
+    Neither changes the result. Overrides, runtime flags and `code` (default: the state of
+    `paths.repo`) are recorded in each unit's history. `log_file`, when given, receives rank 0's
+    log, progress lines included (appended).
 
     Returns:
         `experiment_report` of the units, or `None` when the run was stopped (module docstring).
@@ -146,56 +256,120 @@ def run_experiment(
     Raises:
         RunRefusedError: `run_dir` holds a different merged config, or a unit started with
             different `limit` / `epochs` overrides; nothing is written.
+        ValueError: the device count does not divide the global batch (`batch_plan`).
         FileNotFoundError, ValueError: a table, the Cache version, the Training Target version
-            or the encoder weights are missing or malformed.
+            or the encoder weights are missing or malformed (from a spawned rank, wrapped in
+            `torch.multiprocessing.ProcessRaisedException`).
     """
-    units = [(fold, seed) for fold in cfg["folds"] for seed in cfg["seeds"]]
+    plan = batch_plan(cfg["train"]["global_batch"], len(devices), max_micro_batch)
     overrides = {"limit": limit, "epochs": epochs}
-    _check_resumable(cfg, run_dir, [_unit_dir(run_dir, *unit) for unit in units], overrides)
+    _check_resumable(cfg, run_dir, [_unit_dir(run_dir, *unit) for unit in _units(cfg)], overrides)
     code = code_state(paths.repo) if code is None else code
-    inputs = _load_inputs(cfg, paths)
-    stop = _StopRequest(run_dir / STOP_FILE)
-    stop.stop_file.unlink(missing_ok=True)
+    (run_dir / STOP_FILE).unlink(missing_ok=True)
     dump_config(cfg, run_dir)
-    scores = {}
-    with _stop_signals(stop):
-        for fold, seed in units:
-            unit_dir = _unit_dir(run_dir, fold, seed)
-            datasets = _datasets(cfg, inputs, fold, seed, limit)
-            if _finished(unit_dir):
-                log.info("fold %d seed %d: finished, skipped", fold, seed)
-                scores[fold, seed] = _score(unit_dir, datasets[1])
-                continue
-            if stop():  # requested during the previous unit's last step or validation
-                log.info(
-                    "stopped (%s) before fold %d seed %d; rerun the same command to resume",
-                    stop.reason,
-                    fold,
-                    seed,
-                )
-                return None
-            result = _train_unit(
-                cfg,
-                paths,
-                unit_dir,
-                device,
-                datasets,
-                fold=fold,
-                seed=seed,
-                epochs=cfg["train"]["epochs"] if epochs is None else epochs,
-                workers=workers,
-                max_micro_batch=max_micro_batch,
-                segment={"commit": code.commit, "dirty": code.dirty, **overrides},
-                stop=stop,
-            )
-            if result is None:
-                log.info("stopped; rerun the same command to resume")
-                return None
-            scores[fold, seed] = result
-    report = experiment_report(scores)
-    (run_dir / REPORT_JSON).write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
-    (run_dir / REPORT_MD).write_text(_render(report), encoding="utf8")
-    return report
+    job = _Job(
+        cfg,
+        run_dir,
+        paths,
+        devices,
+        plan,
+        limit,
+        cfg["train"]["epochs"] if epochs is None else epochs,
+        workers,
+        segment={"commit": code.commit, "dirty": code.dirty, **overrides}
+        | {"gpus": [str(d) for d in devices], "micro_batch": plan.micro_batch}
+        | {"accumulation": plan.accumulation, "workers": workers},
+        log_file=log_file,
+        cpu_root=os.getpid(),
+    )
+    if len(devices) == 1:
+        return _run_rank(job, _Rank(0, 1, devices[0]))
+    return _launch(job)
+
+
+def _units(cfg: dict) -> list[tuple[int, int]]:
+    return [(fold, seed) for fold in cfg["folds"] for seed in cfg["seeds"]]
+
+
+def _launch(job: _Job) -> dict | None:
+    # Spawns one rank per device and waits for all of them; rank 0 sends back the result.
+    context = torch.multiprocessing.get_context("spawn")
+    results = context.SimpleQueue()
+    init = f"tcp://127.0.0.1:{_free_port()}"
+    with _forward_signals(job.run_dir / STOP_FILE) as children:
+        ranks = torch.multiprocessing.start_processes(
+            _rank_main, args=(job, init, results), nprocs=len(job.devices), join=False, start_method="spawn"
+        )
+        children.extend(process.pid for process in ranks.processes)
+        while not ranks.join():
+            pass
+    return results.get()
+
+
+def _rank_main(index: int, job: _Job, init: str, results: object) -> None:
+    # The body of a spawned rank. Its own process group keeps a terminal's Ctrl-C away from it and
+    # its DataLoader workers: the launcher handles that (`_forward_signals`).
+    os.setpgrp()
+    faulthandler.register(signal.SIGUSR1, all_threads=True)  # `kill -USR1 <pid>`: stacks of a hang
+    os.environ["NCCL_CUMEM_ENABLE"] = "0"  # NCCL fails at init under WSL2 without it (note 001)
+    torch.set_num_threads(INTRA_OP_THREADS)
+    logging.basicConfig(level=logging.INFO if index == 0 else logging.WARNING, format=LOG_FORMAT)
+    device = job.devices[index]
+    if device.type == "cuda":
+        torch.cuda.set_device(device)
+    backend = "nccl" if device.type == "cuda" else "gloo"
+    dist.init_process_group(backend, init_method=init, rank=index, world_size=len(job.devices))
+    try:
+        report = _run_rank(job, _Rank(index, len(job.devices), device))
+        if index == 0:
+            results.put(report)
+    except BaseException:
+        # Exit at once: a normal exit would join DataLoader workers that ignore SIGTERM and hang,
+        # leaving the other ranks in a collective until NCCL times out (10 min). The launcher
+        # sees the exit code and stops the other ranks.
+        log.exception("rank %d failed", index)
+        logging.shutdown()
+        os._exit(1)
+    dist.destroy_process_group()
+
+
+def _run_rank(job: _Job, rank: _Rank) -> dict | None:
+    # Every unit on this rank; the report, or None when stopped. Only rank 0 writes.
+    handler = _log_to(job.log_file) if rank.writer and job.log_file is not None else None
+    try:
+        stop = _StopRequest(job.run_dir / STOP_FILE, rank)
+        scores = {}
+        with _stop_signals(stop):
+            inputs = _load_inputs(job.cfg, job.paths)
+            for fold, seed in _units(job.cfg):
+                unit_dir = _unit_dir(job.run_dir, fold, seed)
+                datasets = _datasets(job.cfg, inputs, fold, seed, job.limit)
+                if _finished(unit_dir):
+                    log.info("fold %d seed %d: finished, skipped", fold, seed)
+                    scores[fold, seed] = _score(unit_dir, datasets[1])
+                    continue
+                if stop():  # requested during the previous unit's last step or validation
+                    log.info(
+                        "stopped (%s) before fold %d seed %d; rerun the same command to resume",
+                        stop.reason,
+                        fold,
+                        seed,
+                    )
+                    return None
+                result = _train_unit(job, rank, unit_dir, datasets, fold=fold, seed=seed, stop=stop)
+                if result is None:
+                    log.info("stopped; rerun the same command to resume")
+                    return None
+                scores[fold, seed] = result
+        report = experiment_report(scores)
+        if rank.writer:
+            (job.run_dir / REPORT_JSON).write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+            (job.run_dir / REPORT_MD).write_text(_render(report), encoding="utf8")
+        return report
+    finally:
+        if handler is not None:
+            logging.getLogger().removeHandler(handler)
+            handler.close()
 
 
 def experiment_report(scores: dict[tuple[int, int], AucResult]) -> dict:
@@ -287,31 +461,25 @@ def _datasets(
 
 
 def _train_unit(
-    cfg: dict,
-    paths: Paths,
+    job: _Job,
+    rank: _Rank,
     unit_dir: Path,
-    device: torch.device,
     datasets: tuple[StudyDataset, StudyDataset],
     *,
     fold: int,
     seed: int,
-    epochs: int,
-    workers: int,
-    max_micro_batch: int | None,
-    segment: dict,
     stop: _StopRequest,
 ) -> AucResult | None:
-    # The unit's result, or None when `stop` ended it early. `segment` holds what the caller
-    # records in the history (code state, overrides).
-    train_cfg = cfg["train"]
+    # The unit's result, or None when `stop` ended it early.
+    train_cfg = job.cfg["train"]
     seed_everything(seed, train_cfg["deterministic"])
     train_ds, val_ds = datasets
     log.info("fold %d seed %d: %d train, %d validation Studies", fold, seed, len(train_ds), len(val_ds))
-    global_batch = train_cfg["global_batch"]
-    micro_batch = _micro_batch(global_batch, max_micro_batch or global_batch)
-    steps_per_epoch = math.ceil(len(train_ds) / global_batch)
-    unit = _Unit(cfg, paths, unit_dir, device, steps_per_epoch=steps_per_epoch, epochs=epochs)
+    epochs = job.epochs
+    steps_per_epoch = math.ceil(len(train_ds) / train_cfg["global_batch"])
+    unit = _Unit(job, unit_dir, rank, f"fold {fold} seed {seed}", steps_per_epoch=steps_per_epoch)
     first_epoch, first_step = unit.resume(steps_per_epoch)
+    unit.share_parameters()
     if (first_epoch, first_step) != (0, 0):
         log.info(
             "fold %d seed %d: resuming at epoch %d step %d/%d",
@@ -321,41 +489,25 @@ def _train_unit(
             first_step,
             steps_per_epoch,
         )
-    unit.begin(
-        segment
-        | {"gpus": [str(device)], "micro_batch": micro_batch, "workers": workers}
-        | {"start_epoch": first_epoch, "start_step": first_step}
-    )
-    autocast = _autocast(device, train_cfg["bf16"])
-    where = f"fold {fold} seed {seed}"
+    unit.begin(job.segment | {"start_epoch": first_epoch, "start_step": first_step})
+    where = unit.where
     try:
         for epoch in range(first_epoch, epochs):
             start = time.monotonic()
-            unit.model.train()
             done = first_step if epoch == first_epoch else 0  # steps already taken in this epoch
-            order = epoch_order(len(train_ds), seed, epoch)[done * global_batch :]
-            keys = [(epoch, i) for i in order]
-            loader = _loader(train_ds, keys, global_batch, workers=workers, device=device)
-            losses = []
-            for step, batch in enumerate(loader, start=done + 1):
-                seed_step(seed, epoch, step)
-                losses.append(unit.train_step(batch, micro_batch, autocast))
-                log.debug(
-                    "%s epoch %d step %d/%d: loss %.4f", where, epoch, step, steps_per_epoch, losses[-1]
-                )
-                if step < steps_per_epoch and stop():
-                    unit.stop(epoch, step)
-                    log.info("%s: stopped (%s) at epoch %d step %d, saved", where, stop.reason, epoch, step)
-                    return None
-            val_keys = [(epoch, i) for i in range(len(val_ds))]
-            val_loader = _loader(val_ds, val_keys, micro_batch, workers=workers, device=device)
-            predictions = _predict(unit.model, val_loader, device, autocast)
+            losses = _train_epoch(unit, train_ds, job, epoch=epoch, done=done, seed=seed, stop=stop)
+            if losses is None:
+                return None
+            predictions = _predict_shared(
+                unit.model, val_ds, epoch, job=job, rank=rank, autocast=unit.autocast
+            )
             result = macro_auc(val_ds.targets, val_ds.weights, predictions)
             table = _prediction_table(predictions, val_ds, fold, seed)
-            _write_atomically(_predictions_file(unit_dir, epoch), _write_parquet, table)
             final = epoch == epochs - 1
-            if final:  # before the checkpoint that records the unit as finished
-                _write_atomically(unit_dir / OOF_FILE, _write_parquet, table)
+            if rank.writer:
+                _write_atomically(_predictions_file(unit_dir, epoch), _write_parquet, table)
+                if final:  # before the checkpoint that records the unit as finished
+                    _write_atomically(unit_dir / OOF_FILE, _write_parquet, table)
             stopping = not final and stop()
             unit.end_epoch(epoch, steps_per_epoch, result.macro, final=final, stopping=stopping)
             log.info(
@@ -374,24 +526,58 @@ def _train_unit(
         unit.end("crashed")
         raise
     unit.end("finished")
+    rank.barrier()  # the OOF is on disk before any rank scores it or moves on
     return _score(unit_dir, val_ds)
 
 
+def _train_epoch(
+    unit: "_Unit", train_ds: StudyDataset, job: _Job, *, epoch: int, done: int, seed: int, stop: _StopRequest
+) -> list[float] | None:
+    # The losses of epoch `epoch`'s steps after the first `done`, or None when `stop` ended it.
+    rank, global_batch = unit.rank, job.cfg["train"]["global_batch"]
+    unit.model.train()
+    batches = epoch_batches(len(train_ds), seed, epoch, global_batch, start_step=done)
+    shards = [rank_shard(batch, rank.index, rank.world, global_batch) for batch in batches]
+    # A rank past the end of a short last batch has no Studies in that step; it still takes part
+    # in the gradient sum.
+    began = time.monotonic()  # the first step's data wait includes starting the workers
+    loader = iter(_loader(train_ds, [[(epoch, i) for i in s] for s in shards if s], job, rank.device))
+    losses = []
+    for step, (batch, shard) in enumerate(zip(batches, shards, strict=True), start=done + 1):
+        seed_step(seed, epoch, step, rank.index)
+        studies = next(loader) if shard else None
+        waited = time.monotonic() - began
+        losses.append(unit.train_step(studies, job.plan.micro_batch, float(train_ds.weights[batch].sum())))
+        log.debug(
+            "%s epoch %d step %d/%d: loss %.4f", unit.where, epoch, step, unit.steps_per_epoch, losses[-1]
+        )
+        if unit.progress is not None:
+            unit.progress.step(
+                epoch,
+                step,
+                loss=losses[-1],
+                studies=len(batch),
+                waited=waited,
+                seconds=time.monotonic() - began,
+            )
+        if step < unit.steps_per_epoch and stop():
+            unit.stop(epoch, step)
+            log.info("%s: stopped (%s) at epoch %d step %d, saved", unit.where, stop.reason, epoch, step)
+            return None
+        began = time.monotonic()
+    return losses
+
+
 class _Unit:
-    # Model, optimizer, scheduler and history of one unit; writes its checkpoints and history.
-    def __init__(
-        self,
-        cfg: dict,
-        paths: Paths,
-        unit_dir: Path,
-        device: torch.device,
-        *,
-        steps_per_epoch: int,
-        epochs: int,
-    ) -> None:
-        train_cfg = cfg["train"]
-        self.cfg, self.unit_dir, self.device = cfg, unit_dir, device
-        self.model = build_model(cfg["model"], paths.weights).to(device)
+    # Model, optimizer, scheduler and history of one unit on one rank; rank 0 writes its
+    # checkpoints and history.
+    def __init__(self, job: _Job, unit_dir: Path, rank: _Rank, where: str, *, steps_per_epoch: int) -> None:
+        cfg, train_cfg = job.cfg, job.cfg["train"]
+        self.cfg, self.unit_dir, self.rank, self.device = cfg, unit_dir, rank, rank.device
+        self.where, self.steps_per_epoch = where, steps_per_epoch
+        self.autocast = _autocast(self.device, train_cfg["bf16"])
+        self.progress = _Progress(where, steps_per_epoch, self.device, job.cpu_root) if rank.writer else None
+        self.model = build_model(cfg["model"], job.paths.weights).to(self.device)
         if cfg["model"]["compile"]:
             self.model.encoder.compile(dynamic=True)
         encoder = self.model.encoder.parameters()
@@ -403,7 +589,7 @@ class _Unit:
             ],
             weight_decay=train_cfg["weight_decay"],
         )
-        schedule = _warmup_cosine(train_cfg["warmup_epochs"] * steps_per_epoch, epochs * steps_per_epoch)
+        schedule = _warmup_cosine(train_cfg["warmup_epochs"] * steps_per_epoch, job.epochs * steps_per_epoch)
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, schedule)
         self.best_auc: float | None = None
         self.history: list[dict] = _read_history(unit_dir)
@@ -423,26 +609,56 @@ class _Unit:
         epoch, step = checkpoint["epoch"], checkpoint["step_in_epoch"]
         return (epoch + 1, 0) if step == steps_per_epoch else (epoch, step)
 
+    def share_parameters(self) -> None:
+        # Every rank starts from rank 0's parameters. The same seed and checkpoint should already
+        # make them equal; this makes it a guarantee.
+        if self.rank.world > 1:
+            for tensor in self.model.state_dict().values():
+                dist.broadcast(tensor, src=0)
+
     def begin(self, segment: dict) -> None:
         self.segment = {"start": _now(), "end": None, **segment, "ended": None}
         self.history.append(self.segment)
         self._write_history()
 
-    def train_step(self, batch: dict, micro_batch: int, autocast: Callable) -> float:
-        # One optimizer step over a global batch; returns its loss.
+    def train_step(self, shard: dict | None, micro_batch: int, weight_sum: float) -> float:
+        # One optimizer step over this rank's `shard` of a global batch whose Training Target
+        # weights sum to `weight_sum` (None: no Studies here this step); returns the global
+        # batch's loss.
         self.optimizer.zero_grad(set_to_none=True)
-        weight_sum = batch["weights"].sum().to(self.device)
-        batch_loss = 0.0
-        for micro in _split(batch, micro_batch):
-            with autocast():
+        normaliser = torch.tensor(weight_sum, device=self.device)
+        loss_sum = 0.0
+        for micro in _split(shard, micro_batch) if shard is not None else ():
+            with self.autocast():
                 logits = self.model(*_model_inputs(micro, self.device))
             targets, weights = micro["targets"].to(self.device), micro["weights"].to(self.device)
-            loss = weighted_bce(logits, targets, weights, weight_sum)
+            loss = weighted_bce(logits, targets, weights, normaliser)
             loss.backward()
-            batch_loss += loss.item()
+            loss_sum += loss.item()
+        loss_sum = self._sum_gradients(loss_sum)
         self.optimizer.step()
         self.scheduler.step()
-        return batch_loss
+        return loss_sum
+
+    def _sum_gradients(self, loss: float) -> float:
+        # Sums every rank's gradients (and losses) in one all-reduce: each rank's loss is already
+        # normalised by the global batch's weight sum, so the sum is the 1-device gradient.
+        if self.rank.world == 1:
+            return loss
+        params = [p for p in self.model.parameters() if p.requires_grad]
+        grads = [torch.zeros_like(p) if p.grad is None else p.grad for p in params]
+        # A parameter no rank computed a gradient for keeps None, as on one device: AdamW skips it.
+        had_grad = torch.tensor(
+            [p.grad is not None for p in params], dtype=grads[0].dtype, device=self.device
+        )
+        flat = torch.cat(
+            [g.reshape(-1) for g in grads] + [had_grad, torch.tensor([loss], device=self.device)]
+        )
+        self.rank.sum_over_ranks(flat)
+        *summed, had_grad, loss_sum = flat.split([p.numel() for p in params] + [len(params), 1])
+        for param, grad, any_grad in zip(params, summed, had_grad.tolist(), strict=True):
+            param.grad = grad.view_as(param) if any_grad else None
+        return float(loss_sum)
 
     def stop(self, epoch: int, step: int) -> None:
         # A mid-epoch clean stop: `last` holds the steps done so far and no validation AUC.
@@ -470,6 +686,8 @@ class _Unit:
         self.segment["end"], self.segment["ended"] = _now(), how
 
     def _save(self, name: str, epoch: int, step: int, cv_auc: float) -> None:
+        if not self.rank.writer:
+            return
         checkpoint = {
             "epoch": epoch,
             "step_in_epoch": step,
@@ -483,7 +701,8 @@ class _Unit:
         _write_atomically(self.unit_dir / name, torch.save, checkpoint)
 
     def _write_history(self) -> None:
-        _write_atomically(self.unit_dir / HISTORY_FILE, _write_json, self.history)
+        if self.rank.writer:
+            _write_atomically(self.unit_dir / HISTORY_FILE, _write_json, self.history)
 
 
 def _score(unit_dir: Path, val_ds: StudyDataset) -> AucResult:
@@ -526,11 +745,119 @@ def _stop_signals(stop: _StopRequest) -> Iterator[None]:
             signal.signal(signum, handler)
 
 
+@contextmanager
+def _forward_signals(stop_file: Path) -> Iterator[list[int]]:
+    # The launcher turns the first SIGINT or SIGTERM into the STOP file, which the ranks already
+    # agree on, so a signal is honoured however early it comes; a second SIGINT kills the ranks
+    # (pids added to the yielded list) and the launcher at once.
+    children: list[int] = []
+
+    def request(signum: int, frame: object) -> None:
+        log.warning(
+            "%s: stopping after the current step; a second Ctrl-C kills at once", signal.Signals(signum).name
+        )
+        stop_file.touch()
+        signal.signal(signal.SIGINT, kill)
+
+    def kill(signum: int, frame: object) -> None:
+        for pid in children:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        signal.default_int_handler(signum, frame)
+
+    previous = {signum: signal.signal(signum, request) for signum in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield children
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _log_to(log_file: Path) -> logging.Handler:
+    # Rank 0's log records, from every logger, appended to `log_file`.
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log_file, encoding="utf8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.getLogger().addHandler(handler)
+    return handler
+
+
+class _Progress:
+    # Rank 0's progress line about every PROGRESS_SECONDS (spec story 67), the first at the first
+    # step a process takes: means since the previous line, GPU memory peak of rank 0, CPU cores
+    # of the whole process tree under `cpu_root` (launcher, ranks, DataLoader workers).
+    def __init__(self, where: str, steps_per_epoch: int, device: torch.device, cpu_root: int) -> None:
+        self.where, self.steps_per_epoch, self.device = where, steps_per_epoch, device
+        self.root = psutil.Process(cpu_root)
+        self.last: float | None = None
+        self.cpu = _tree_cpu_seconds(self.root)
+        self._reset()
+
+    def _reset(self) -> None:
+        self.losses: list[float] = []
+        self.studies, self.waited, self.busy = 0, 0.0, 0.0
+
+    def step(
+        self, epoch: int, step: int, *, loss: float, studies: int, waited: float, seconds: float
+    ) -> None:
+        # `studies` in the global batch; `waited` of the step's `seconds` blocked on the loader.
+        now = time.monotonic()
+        self.losses.append(loss)
+        self.studies += studies
+        self.waited += waited
+        self.busy += seconds
+        if self.last is not None and now - self.last < PROGRESS_SECONDS:
+            return
+        elapsed = now - self.last if self.last is not None else self.busy
+        cpu = _tree_cpu_seconds(self.root)
+        memory = "n/a"
+        if self.device.type == "cuda":
+            memory = f"{torch.cuda.max_memory_allocated(self.device) / 2**30:.1f} GiB"
+            torch.cuda.reset_peak_memory_stats(self.device)
+        log.info(
+            "progress %s epoch %d step %d/%d: loss %.4f, %.2f Studies/s, data wait %.0f %%, "
+            "GPU memory %s peak, CPU %.1f cores",
+            self.where,
+            epoch,
+            step,
+            self.steps_per_epoch,
+            float(np.mean(self.losses)),
+            self.studies / elapsed,
+            100 * self.waited / self.busy,
+            memory,
+            (cpu - self.cpu) / elapsed,
+        )
+        self.last, self.cpu = now, cpu
+        self._reset()
+
+
+def _tree_cpu_seconds(root: psutil.Process) -> float:
+    # User + system time of `root` and its live descendants, plus that of the descendants they
+    # have reaped (a DataLoader's workers end with every epoch).
+    total = 0.0
+    for process in [root, *root.children(recursive=True)]:
+        try:
+            times = process.cpu_times()
+        except psutil.NoSuchProcess:
+            continue
+        total += times.user + times.system + times.children_user + times.children_system
+    return total
+
+
 def _init_worker(worker_id: int) -> None:
     # Ctrl-C (and a SIGTERM sent to the process group) reaches the workers too; they leave the
     # stop to the main process, which finishes the current step with them.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    cv2.setNumThreads(1)  # parallelism comes from the worker processes (spec story 46)
     seed_worker(worker_id)
 
 
@@ -572,28 +899,45 @@ def _dataset(
 
 
 def _loader(
-    dataset: StudyDataset, keys: list[tuple[int, int]], batch_size: int, *, workers: int, device: torch.device
+    dataset: StudyDataset, batches: list[list[tuple[int, int]]], job: _Job, device: torch.device
 ) -> DataLoader:
     return DataLoader(
         dataset,
-        batch_size=batch_size,
-        sampler=keys,
+        batch_sampler=batches,
         collate_fn=collate_studies,
-        num_workers=workers,
+        num_workers=job.workers,
+        # A spawned rank's default start method is spawn: each worker would import torch afresh,
+        # ~10 s apiece, at every epoch's loaders (measured, ticket 07). Training runs on Linux.
+        multiprocessing_context="fork" if job.workers and sys.platform == "linux" else None,
         worker_init_fn=_init_worker,
-        pin_memory=device.type == "cuda",
+        # No pinned memory: under WSL2 its pool is far smaller than RAM, and every epoch's loaders
+        # leave buffers of new sizes in torch's host cache until a rank fails with "CUDA error:
+        # out of memory" in the pin memory thread (3 GPUs, epoch 2, ticket 07). A step's ~50 MB
+        # copies in milliseconds without it.
+        pin_memory=False,
     )
 
 
 def _model_inputs(batch: dict, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     augmentation = {key: batch[key].to(device) for key in AUGMENTATION_KEYS if key in batch} or None
-    series = to_model_input(batch["series"].to(device, non_blocking=True), augmentation)
+    series = to_model_input(batch["series"].to(device), augmentation)
     return series, batch["series_type"].to(device), batch["series_mask"].to(device)
 
 
 def _split(batch: dict, size: int) -> Iterator[dict]:
     for start in range(0, len(batch["study"]), size):
         yield {key: value[start : start + size] for key, value in batch.items()}
+
+
+def _predict_shared(
+    model: StudyModel, dataset: StudyDataset, epoch: int, *, job: _Job, rank: _Rank, autocast: Callable
+) -> np.ndarray:
+    # (len(dataset), 12) probabilities in dataset order, each rank predicting a contiguous part.
+    part = np.array_split(np.arange(len(dataset)), rank.world)[rank.index].tolist()
+    size = job.plan.micro_batch
+    batches = [[(epoch, i) for i in part[start : start + size]] for start in range(0, len(part), size)]
+    probs = _predict(model, _loader(dataset, batches, job, rank.device), rank.device, autocast)
+    return np.concatenate(rank.gather(probs))
 
 
 def _predict(model: StudyModel, loader: DataLoader, device: torch.device, autocast: Callable) -> np.ndarray:
@@ -611,11 +955,6 @@ def _predict(model: StudyModel, loader: DataLoader, device: torch.device, autoca
 def _prediction_table(probs: np.ndarray, dataset: StudyDataset, fold: int, seed: int) -> pd.DataFrame:
     table = pd.DataFrame({"StudyInstanceUID": dataset.studies, "fold": fold, "seed": seed})
     return pd.concat([table, pd.DataFrame(probs, columns=list(FINDINGS))], axis=1)
-
-
-def _micro_batch(global_batch: int, max_micro_batch: int) -> int:
-    # The largest divisor of the global batch not above the cap.
-    return max(d for d in range(1, min(global_batch, max_micro_batch) + 1) if global_batch % d == 0)
 
 
 def _warmup_cosine(warmup_steps: int, total_steps: int) -> Callable[[int], float]:

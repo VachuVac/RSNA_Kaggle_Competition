@@ -9,7 +9,9 @@ from rsna.data.dataset import (
     Augmentation,
     StudyDataset,
     collate_studies,
+    epoch_batches,
     epoch_order,
+    rank_shard,
     series_type,
     study_generator,
 )
@@ -176,6 +178,30 @@ def test_epoch_order_is_a_permutation_fixed_by_seed_and_epoch():
     assert epoch_order(50, seed=0, epoch=3) == order
     assert epoch_order(50, seed=0, epoch=4) != order
     assert epoch_order(50, seed=1, epoch=3) != order
+
+
+def test_epoch_batches_cut_the_epoch_order_into_global_batches_from_a_step():
+    order = epoch_order(10, seed=0, epoch=1)
+
+    batches = epoch_batches(10, seed=0, epoch=1, global_batch=4, start_step=1)
+
+    assert batches == [order[4:8], order[8:10]]
+
+
+def test_a_rank_takes_its_contiguous_share_of_a_global_batch():
+    batch = [7, 3, 9, 1, 4, 0]
+
+    shares = [rank_shard(batch, rank, world=3, global_batch=6) for rank in range(3)]
+
+    assert shares == [[7, 3], [9, 1], [4, 0]]
+
+
+def test_a_rank_past_the_end_of_a_short_last_batch_gets_nothing():
+    short = [5, 2, 8]
+
+    shares = [rank_shard(short, rank, world=3, global_batch=6) for rank in range(3)]
+
+    assert shares == [[5, 2], [8], []]
 
 
 def test_study_generator_draws_the_same_for_the_same_seed_epoch_and_study():

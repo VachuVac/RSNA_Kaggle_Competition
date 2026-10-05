@@ -36,11 +36,14 @@ def seed_worker(worker_id: int) -> None:
     random.seed(worker_seed)
 
 
-def seed_step(seed: int, epoch: int, step: int) -> None:
-    """Reseed torch's global generators (all devices) from (`seed`, `epoch`, `step`).
+def seed_step(seed: int, epoch: int, step: int, rank: int = 0) -> None:
+    """Reseed torch's global generators (all devices) from (`seed`, `epoch`, `step`, DDP `rank`).
 
     Called before every optimizer step, so the model's own draws (dropout, drop path) depend only
     on where the step sits in the unit, never on what the process ran before it: a unit resumed
-    mid-epoch draws as an uninterrupted one does, with no generator state in the checkpoint.
+    mid-epoch draws as an uninterrupted one does, with no generator state in the checkpoint. Each
+    rank draws its own masks. Those draws do depend on the device count and micro-batch, since a
+    mask is drawn per forward pass; with no stochastic layer, those change nothing.
     """
-    torch.manual_seed(int(np.random.SeedSequence([seed, epoch, step]).generate_state(1)[0]))
+    key = [seed, epoch, step] + ([rank] if rank else [])  # rank 0 draws as before multi-GPU
+    torch.manual_seed(int(np.random.SeedSequence(key).generate_state(1)[0]))

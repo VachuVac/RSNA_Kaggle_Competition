@@ -4,6 +4,8 @@ import math
 import signal
 import subprocess
 import sys
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +24,14 @@ from rsna.data.transform import TransformParams
 from rsna.preprocess.series_headers import HEADER_TABLE_FILE, IOP_COLUMNS
 from rsna.train.config import load_config
 from rsna.train.metrics import AucResult, macro_auc
-from rsna.train.run import CodeState, RunRefusedError, experiment_report, run_experiment
+from rsna.train.run import (
+    BatchPlan,
+    CodeState,
+    RunRefusedError,
+    batch_plan,
+    experiment_report,
+    run_experiment,
+)
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "train.py"
 VERSION = "s256-mmpad-p005-995"
@@ -50,7 +59,7 @@ train:
 """
 DETERMINISTIC = EXPERIMENT.replace("  bf16: false", "  bf16: false\n  deterministic: true")
 LONG = EXPERIMENT.replace("  epochs: 2", "  epochs: 100")
-CPU = torch.device("cpu")
+CPU = [torch.device("cpu")]
 
 
 def write_world(root: Path) -> None:
@@ -113,7 +122,7 @@ def finished(tmp_path_factory):
     root = tmp_path_factory.mktemp("train")
     config, paths_yaml = write_experiment(root)
     paths = load_paths("synthetic", paths_yaml)
-    report = run_experiment(load_config(config), root / "run", paths, torch.device("cpu"))
+    report = run_experiment(load_config(config), root / "run", paths, CPU)
     return root / "run", report
 
 
@@ -355,8 +364,9 @@ def test_a_resume_under_another_commit_is_a_new_history_segment(resumed):
 def test_a_history_segment_records_the_runtime_flags_and_overrides(resumed):
     segment = json.loads((resumed.run_dir / "fold0-seed0" / "history.json").read_text(encoding="utf8"))[0]
 
-    assert {key: segment[key] for key in ("gpus", "micro_batch", "workers", "limit", "epochs")} == {
-        "gpus": ["cpu"], "micro_batch": 4, "workers": 0, "limit": None, "epochs": None,
+    keys = ("gpus", "micro_batch", "accumulation", "workers", "limit", "epochs")
+    assert {key: segment[key] for key in keys} == {
+        "gpus": ["cpu"], "micro_batch": 4, "accumulation": 1, "workers": 0, "limit": None, "epochs": None,
     }  # fmt: skip
     assert segment["start"] <= segment["end"]
 
@@ -386,3 +396,124 @@ def test_a_signal_stops_the_script_cleanly_with_a_checkpoint(tmp_path, signum):
     assert checkpoint["history"][-1]["ended"] == "stopped"
     assert checkpoint["epoch"] < 99
     assert "stopped" in out
+
+
+@pytest.mark.parametrize(
+    ("gpus", "per_rank", "micro_batch", "accumulation"),
+    [(1, 12, 2, 6), (2, 6, 2, 3), (3, 4, 2, 2), (4, 3, 1, 3)],
+)
+def test_the_global_batch_of_12_splits_into_micro_batches_of_at_most_2_on_1_to_4_gpus(
+    gpus, per_rank, micro_batch, accumulation
+):
+    assert batch_plan(12, gpus, max_micro_batch=2) == BatchPlan(per_rank, micro_batch, accumulation)
+
+
+def test_a_gpu_count_that_does_not_divide_the_global_batch_is_refused():
+    with pytest.raises(ValueError, match="5 GPUs"):
+        batch_plan(12, 5, max_micro_batch=2)
+
+
+def _parameters(run_dir: Path) -> dict[str, torch.Tensor]:
+    return torch.load(run_dir / "fold0-seed0" / "last.pt", map_location="cpu", weights_only=False)[
+        "model_state_dict"
+    ]
+
+
+def _assert_same_parameters(first: dict[str, torch.Tensor], second: dict[str, torch.Tensor]) -> None:
+    # Equal up to float summation order: micro-batches and ranks add the gradient in another order.
+    assert first.keys() == second.keys()
+    for name, tensor in first.items():
+        torch.testing.assert_close(second[name], tensor, rtol=1e-4, atol=1e-5, msg=name)
+
+
+@pytest.fixture(scope="module")
+def deterministic_world(tmp_path_factory):
+    root = tmp_path_factory.mktemp("deterministic")
+    config, paths_yaml = write_experiment(root, DETERMINISTIC)
+    cfg, paths = load_config(config), load_paths("synthetic", paths_yaml)
+    run_experiment(cfg, root / "whole", paths, CPU, max_micro_batch=4)
+    return root, cfg, paths
+
+
+def test_micro_batches_of_2_with_accumulation_train_as_one_batch_of_4(deterministic_world):
+    root, cfg, paths = deterministic_world
+
+    run_experiment(cfg, root / "micro", paths, CPU, max_micro_batch=2)
+
+    _assert_same_parameters(_parameters(root / "whole"), _parameters(root / "micro"))
+
+
+@pytest.fixture(scope="module")
+def four_ranks(deterministic_world):
+    # Stopped on one rank after step 1 of epoch 1, resumed on four CPU ranks over gloo, which stand
+    # in for GPUs: shards, summed gradients and the agreed stop are the same code as under NCCL.
+    # Epoch 1's last batch is short (7 Studies in batches of 4), so rank 3 has no Study in it.
+    root, cfg, paths = deterministic_world
+    run_dir = root / "four-ranks"
+    with _stop_at(run_dir / "STOP", "fold 0 seed 0 epoch 1 step 1/"):
+        assert run_experiment(cfg, run_dir, paths, CPU) is None
+    report = run_experiment(cfg, run_dir, paths, CPU * 4)
+    return root, run_dir, report
+
+
+def test_a_unit_stopped_on_one_rank_resumes_on_four_at_the_saved_step(four_ranks):
+    _, run_dir, report = four_ranks
+
+    history = json.loads((run_dir / "fold0-seed0" / "history.json").read_text(encoding="utf8"))
+
+    assert report is not None
+    assert [
+        (s["gpus"], s["micro_batch"], s["start_epoch"], s["start_step"], s["ended"]) for s in history
+    ] == [
+        (["cpu"], 4, 0, 0, "stopped"),
+        (["cpu"] * 4, 1, 1, 1, "finished"),
+    ]
+
+
+def test_a_unit_resumed_on_four_ranks_trains_as_one_uninterrupted_on_one(four_ranks):
+    root, run_dir, _ = four_ranks
+
+    _assert_same_parameters(_parameters(root / "whole"), _parameters(run_dir))
+
+
+def test_the_script_logs_progress_to_the_experiment_log(tmp_path):
+    config, paths_yaml = write_experiment(tmp_path)
+    cmd = [
+        sys.executable, str(SCRIPT), "--config", str(config), "--paths", str(paths_yaml),
+        "--limit", "2", "--epochs", "1", "--device", "cpu", "--workers", "0",
+    ]  # fmt: skip
+
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False, encoding="utf8")
+
+    assert result.returncode == 0, result.stderr
+    lines = (tmp_path / "logs" / "005-tiny.log").read_text(encoding="utf8").splitlines()
+    progress = [line for line in lines if "progress fold 0 seed 0 epoch 0 step 1/1" in line]
+    assert len(progress) == 1
+    for field in ("loss", "Studies/s", "data wait", "GPU memory", "CPU"):
+        assert field in progress[0], field
+
+
+def test_a_stop_file_stops_every_rank_of_a_two_rank_run_with_a_checkpoint(tmp_path):
+    config, paths_yaml = write_experiment(tmp_path, LONG)
+    run_dir, log_file = tmp_path / "run", tmp_path / "train.log"
+
+    def stop_after_the_first_epoch():
+        while "fold 0 seed 0 epoch 0:" not in (
+            log_file.read_text(encoding="utf8") if log_file.exists() else ""
+        ):
+            time.sleep(0.1)
+        (run_dir / "STOP").touch()
+
+    watcher = threading.Thread(target=stop_after_the_first_epoch, daemon=True)
+    watcher.start()
+    stopped = run_experiment(
+        load_config(config), run_dir, load_paths("synthetic", paths_yaml), CPU * 2, log_file=log_file
+    )
+
+    assert stopped is None
+    checkpoint = torch.load(run_dir / "fold0-seed0" / "last.pt", map_location="cpu", weights_only=False)
+    assert (checkpoint["history"][-1]["gpus"], checkpoint["history"][-1]["ended"]) == (
+        ["cpu", "cpu"],
+        "stopped",
+    )
+    assert 1 <= checkpoint["epoch"] < 99

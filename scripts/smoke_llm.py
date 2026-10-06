@@ -7,17 +7,17 @@ Run in the `label` service, after `scripts/fetch_llm.py --model <id>`:
 Loads the model on the first visible GPU (`CUDA_VISIBLE_DEVICES`, 3 in the `label` service) with
 a context of `--max-model-len` tokens; vLLM refuses to start if the KV cache cannot hold one such
 context. Then answers the Report below once alone and once as a batch of `--batch` copies, greedy
-and constrained to a status-per-Finding JSON Schema. Prints the answer, its agreement with the
+and constrained to the labelling run's JSON Schema. Prints the answer, its agreement with the
 statuses the Report was written to have, and a Markdown row of measurements for the ticket: load
 time, GPU memory in use, tokens/s alone and batched. Exits 1 when the answer is not valid JSON
 with a known status for every Finding.
 
-The Report is invented for this script, not taken from `train.csv` (spec story 2). The schema and
-prompt are a stand-in for the labelling run's own (milestone 6 ticket 04).
+The Report is invented for this script, not taken from `train.csv` (spec story 2). The prompt,
+schema and parsing are the labelling run's own, with Finding definitions v0
+(`rsna.preprocess.labelling`).
 """
 
 import argparse
-import json
 import os
 import sys
 import time
@@ -26,9 +26,15 @@ from pathlib import Path
 from vllm.third_party import pynvml
 
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
-from rsna.data.tables import FINDINGS
+from rsna.preprocess.labelling import (
+    AnswerError,
+    answer_schema,
+    build_conversation,
+    definitions_path,
+    load_definitions,
+    parse_answer,
+)
 from rsna.preprocess.llm import open_llm
-from rsna.preprocess.report_status import STATUSES
 
 REPORT = """MRI of the right knee.
 Clinical information: twisting injury while skiing two weeks ago, giving way.
@@ -56,43 +62,15 @@ EXPECTED = {
     "Fracture": "absent",
 }
 
-SYSTEM = (
-    "You read knee MRI reports, in any language, and say for each finding whether the report states "
-    "it as present, states it as absent, states it with hedging or uncertainty (uncertain), or does "
-    "not mention it (not mentioned). Findings: "
-    + ", ".join(FINDINGS)
-    + ". ACL and MCL: ligament injury. Medial Meniscus and Lateral Meniscus: meniscal tear. Medial OA, "
-    "Lateral OA and PF OA: osteoarthritis of the medial, lateral or patellofemoral compartment. "
-    "Baker's: popliteal (Baker's) cyst. Contusion: bone bruise or marrow oedema. For every status "
-    "except 'not mentioned', quote a short evidence phrase from the report; otherwise evidence is ''. "
-    "Answer with JSON only."
-)
-
-
-def answer_schema() -> dict:
-    """JSON Schema: one `{status, evidence}` object per Finding, all required."""
-    entry = {
-        "type": "object",
-        "properties": {"status": {"enum": list(STATUSES)}, "evidence": {"type": "string"}},
-        "required": ["status", "evidence"],
-        "additionalProperties": False,
-    }
-    return {
-        "type": "object",
-        "properties": dict.fromkeys(FINDINGS, entry),
-        "required": list(FINDINGS),
-        "additionalProperties": False,
-    }
+DEFINITIONS = definitions_path(DEFAULT_PATHS_YAML.parent / "labels", "v0")
 
 
 def parse_statuses(answer_json: str) -> dict[str, str] | None:
     """Finding → status from the model's JSON, or None when it is not a complete valid answer."""
     try:
-        parsed = json.loads(answer_json)
-        found = {f: parsed[f]["status"] for f in FINDINGS}
-    except (json.JSONDecodeError, KeyError, TypeError):
+        return {finding: status for finding, (status, _) in parse_answer(answer_json).items()}
+    except AnswerError:
         return None
-    return found if set(found.values()) <= set(STATUSES) else None
 
 
 def gpu_memory() -> tuple[int, int]:
@@ -135,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     load_s = time.perf_counter() - start
     used, total = gpu_memory()
 
-    conversation = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": REPORT}]
+    conversation = build_conversation(REPORT, load_definitions(DEFINITIONS))
     schema = answer_schema()
     start = time.perf_counter()
     (single,) = engine.answer([conversation], schema, args.max_tokens)

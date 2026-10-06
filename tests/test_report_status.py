@@ -12,6 +12,7 @@ from rsna.preprocess.report_status import (
     LabellerConfig,
     load_labeller_config,
     mapped_statuses,
+    prevalence,
     status_changes,
     statuses_to_targets,
     validate_statuses,
@@ -377,3 +378,34 @@ def test_status_changes_compare_only_studies_in_both_tables(statuses):
 def test_status_changes_without_common_studies_are_refused(statuses):
     with pytest.raises(ValueError, match="no Study in common"):
         status_changes(statuses.iloc[:1], statuses.iloc[1:])
+
+
+# Prevalence
+
+
+def test_prevalence_of_labelled_studies_is_their_annotation(statuses, studies, config):
+    found = prevalence(statuses_to_targets(statuses, studies, config), studies)
+
+    assert found["labelled"].tolist() == [0.5] * len(FINDINGS)
+
+
+def test_report_only_prevalence_counts_only_weight_1(statuses, studies, config):
+    found = prevalence(statuses_to_targets(statuses, studies, config), studies)
+
+    assert found.loc["ACL", "report-only"] == 0.5  # present, absent; the failed Study has weight 0
+    assert found.loc["Medial Meniscus", "report-only"] == 0.5  # not mentioned, present
+    assert found.loc["Effusion", "report-only"] == 0.0  # absent; uncertain has weight 0
+
+
+def test_report_only_weighted_share_is_reported_per_finding(statuses, studies, config):
+    found = prevalence(statuses_to_targets(statuses, studies, config), studies)
+
+    assert found.loc["ACL", "report-only weighted"] == pytest.approx(2 / 3)
+    assert found.loc["Effusion", "report-only weighted"] == pytest.approx(1 / 3)
+
+
+def test_weight_zero_finding_has_no_report_only_prevalence(statuses, studies, config):
+    found = prevalence(statuses_to_targets(statuses, studies, config), studies)
+
+    assert found.loc["Synovitis", "report-only weighted"] == 0.0
+    assert np.isnan(found.loc["Synovitis", "report-only"])

@@ -1,7 +1,7 @@
 # Derived Labels v0 (milestone 6): labeller config read by rsna.preprocess.report_status.
 # The file stem names the Derived Label version and the Training Target version it is written as.
 # Frozen by milestone 6 ticket 05 from the dev split; the model choice, definitions iterations
-# and weight-0 evidence are recorded in docs/experiments/007-derived-labels-v0.md (ticket 06).
+# and weight-0 evidence are recorded in docs/experiments/008-derived-labels-v0.md (ticket 06).
 model:
   id: openai/gpt-oss-20b  # fetched once into weights/ by scripts/fetch_llm.py
   revision: 6cee5e81ee83917806bbde320786a8fb61efebee  # commit of that model repo

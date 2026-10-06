@@ -266,6 +266,20 @@ def disagreements(derived: pd.DataFrame, study_table: pd.DataFrame, studies: Ite
     return pd.DataFrame(rows, columns=["StudyInstanceUID", "Finding", "annotation", "derived"])
 
 
+def markdown_table(frame: pd.DataFrame) -> str:
+    """`frame` as a Markdown table for an agreement report: the index first, floats to 3 places."""
+
+    def cell(value: object) -> str:
+        return f"{value:.3f}" if isinstance(value, float) else str(value)
+
+    header = [str(frame.index.name or ""), *map(str, frame.columns)]
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    # itertuples keeps each column's dtype; to_numpy() would turn counts into floats beside κ.
+    rows = frame.itertuples(index=True, name=None)
+    lines += ["| " + " | ".join([str(i), *map(cell, row)]) + " |" for i, *row in rows]
+    return "\n".join(lines)
+
+
 def _compared(
     derived: pd.DataFrame, study_table: pd.DataFrame, studies: Iterable[str]
 ) -> tuple[list[str], pd.DataFrame, pd.DataFrame]:

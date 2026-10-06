@@ -279,6 +279,30 @@ def mapped_statuses(statuses: pd.DataFrame, config: LabellerConfig) -> pd.DataFr
     return mapped
 
 
+def prevalence(targets: pd.DataFrame, study_table: pd.DataFrame) -> pd.DataFrame:
+    """Per Finding, the share of positives among Labelled and among Report-only Studies.
+
+    `targets` is a Training Target table (`statuses_to_targets`). One row per Finding in
+    `FINDINGS` order. Columns: `labelled` (mean annotation over the Labelled Studies),
+    `report-only` (mean Derived Label over the Report-only Studies with weight 1; NaN when none
+    has weight 1) and `report-only weighted` (the share of Report-only Studies with weight 1).
+    """
+    by_study = targets.set_index(targets["StudyInstanceUID"].astype(str))
+    labelled = by_study.index.isin(labelled_studies(study_table))
+    report_only = by_study[~labelled]
+    rows = {}
+    for finding, weight_column in zip(FINDINGS, WEIGHT_COLUMNS, strict=True):
+        weighted = report_only[weight_column] == 1.0
+        rows[finding] = {
+            "labelled": by_study.loc[labelled, finding].mean(),
+            "report-only": report_only.loc[weighted, finding].mean(),
+            "report-only weighted": weighted.mean(),
+        }
+    found = pd.DataFrame.from_dict(rows, orient="index")
+    found.index.name = "Finding"
+    return found
+
+
 def status_changes(first: pd.DataFrame, second: pd.DataFrame) -> pd.Series:
     """Share of the Studies in both Report Status tables whose status differs, per Finding.
 

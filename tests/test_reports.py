@@ -10,6 +10,7 @@ from rsna.preprocess.reports import (
     agreement,
     detect_language,
     disagreements,
+    markdown_table,
     read_ledger,
     score_locked,
     split_labelled,
@@ -246,3 +247,13 @@ def test_ledger_keeps_every_version_in_order(tmp_path):
 
 def test_empty_ledger_reads_as_no_entries(tmp_path):
     assert read_ledger(tmp_path) == []
+
+
+def test_markdown_table_puts_the_index_first_and_rounds_floats():
+    frame = pd.DataFrame(
+        {"kappa": [0.61234, float("nan")], "tp": [3, 0]}, index=pd.Index(["ACL", "MCL"], name="Finding")
+    )
+
+    assert markdown_table(frame) == (
+        "| Finding | kappa | tp |\n|---|---|---|\n| ACL | 0.612 | 3 |\n| MCL | nan | 0 |"
+    )

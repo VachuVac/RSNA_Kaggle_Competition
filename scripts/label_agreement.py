@@ -38,7 +38,7 @@ from rsna.preprocess.report_status import (
     mapped_statuses,
     status_changes,
 )
-from rsna.preprocess.reports import DEV, agreement, disagreements, split_labelled
+from rsna.preprocess.reports import DEV, agreement, disagreements, markdown_table, split_labelled
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,30 +77,19 @@ def main(argv: list[str] | None = None) -> int:
         f"## {config.version}: {config.model}, definitions {config.definitions}, "
         f"dev split (seed {args.split_seed})\n"
     )
-    print(_markdown(result.findings))
+    print(markdown_table(result.findings))
     print(
         f"\nmacro κ {result.macro_kappa:.3f} over {len(dev)} dev Studies, "
         f"{_failures(dev_statuses)} failures\n"
     )
     by_finding, _ = status_counts(dev_statuses)
-    print(_markdown(by_finding))
+    print(markdown_table(by_finding))
     if changes is not None:
         print(f"\nchanged status cells against {args.rerun}: {changes.mean():.4f}\n")
-        print(_markdown(changes.to_frame()))
+        print(markdown_table(changes.to_frame()))
     if args.disagreements:
         _print_disagreements(disagreements(mapped, study_table, dev), dev_statuses)
     return 0
-
-
-def _markdown(frame: pd.DataFrame) -> str:
-    def cell(value: object) -> str:
-        return f"{value:.3f}" if isinstance(value, float) else str(value)
-
-    header = [str(frame.index.name or ""), *map(str, frame.columns)]
-    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
-    rows = zip(frame.index, frame.to_numpy().tolist(), strict=True)
-    lines += ["| " + " | ".join([str(i), *map(cell, row)]) + " |" for i, row in rows]
-    return "\n".join(lines)
 
 
 def _failures(statuses: pd.DataFrame) -> int:

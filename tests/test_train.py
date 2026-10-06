@@ -19,7 +19,7 @@ import yaml
 from rsna.config import load_paths
 from rsna.data.cache import write_array, write_index, write_params
 from rsna.data.tables import FINDINGS
-from rsna.data.targets import WEIGHT_COLUMNS, labelled_only_targets, write_targets
+from rsna.data.targets import WEIGHT_COLUMNS, derived_source, labelled_only_targets, write_targets
 from rsna.data.transform import TransformParams
 from rsna.preprocess.series_headers import HEADER_TABLE_FILE, IOP_COLUMNS
 from rsna.train.config import load_config
@@ -58,17 +58,26 @@ train:
   bf16: false
 """
 DETERMINISTIC = EXPERIMENT.replace("  bf16: false", "  bf16: false\n  deterministic: true")
+HELD_OUT = EXPERIMENT.replace("folds: [0]", "folds: [0, 1]").replace(
+    "  targets: tiny", "  targets: derived\n  hold_out_labelled: true"
+)
+HELD_OUT_LABELLED = STUDIES[:5]  # the rest are Report-only
 LONG = EXPERIMENT.replace("  epochs: 2", "  epochs: 100")
 CPU = [torch.device("cpu")]
 
 
-def write_world(root: Path) -> None:
-    """Tables, a Cache version, the header table and Training Target version `tiny` under `root`."""
+def write_world(root: Path, labelled: int = len(STUDIES) - 1) -> None:
+    """Tables, a Cache version, the header table and Training Target versions under `root`.
+
+    The first `labelled` Studies are Labelled, the rest Report-only. Version `tiny` is the
+    Labelled-only one; version `derived` also gives every Report-only Study but UNWEIGHTED a
+    Derived Label with weight 1.
+    """
     tables = root / "cache" / "tables"
     tables.mkdir(parents=True)
     study_table = pd.DataFrame({"StudyInstanceUID": STUDIES, "Report": "r"})
     for j, finding in enumerate(FINDINGS):
-        study_table[finding] = [float((i + j) % 2) for i in range(len(STUDIES) - 1)] + [np.nan]
+        study_table[finding] = [float((i + j) % 2) if i < labelled else np.nan for i in range(len(STUDIES))]
     study_table.to_csv(tables / "train.csv", index=False)
     series, index = [], []
     directory = root / "cache" / VERSION
@@ -101,12 +110,21 @@ def write_world(root: Path) -> None:
         columns=["StudyInstanceUID", "SeriesInstanceUID", "PatientID", *IOP_COLUMNS],
     )
     headers.to_parquet(root / "cache" / HEADER_TABLE_FILE)
-    write_targets(labelled_only_targets(study_table), root / "cache", "tiny", study_table)
+    targets = labelled_only_targets(study_table)
+    write_targets(targets, root / "cache", "tiny", study_table)
+    derived = targets["source"].eq("none") & targets["StudyInstanceUID"].ne(UNWEIGHTED)
+    targets.loc[derived, "source"] = derived_source("v0")
+    targets.loc[derived, list(WEIGHT_COLUMNS)] = 1.0
+    for j, finding in enumerate(FINDINGS):
+        targets.loc[derived, finding] = [float((i + j + 1) % 2) for i in range(int(derived.sum()))]
+    write_targets(targets, root / "cache", "derived", study_table)
 
 
-def write_experiment(root: Path, experiment: str = EXPERIMENT) -> tuple[Path, Path]:
+def write_experiment(
+    root: Path, experiment: str = EXPERIMENT, labelled: int = len(STUDIES) - 1
+) -> tuple[Path, Path]:
     """The world, config text `experiment` and a paths YAML (profile `synthetic`) under `root`."""
-    write_world(root)
+    write_world(root, labelled)
     config = root / "005-tiny.yaml"
     config.write_text(experiment, encoding="utf8")
     paths_yaml = root / "paths.yaml"
@@ -204,6 +222,98 @@ def test_the_report_averages_the_units_per_fold_and_per_finding():
     assert report["per_finding"]["MCL"] == pytest.approx(0.7)
     assert report["per_finding"]["Fracture"] is None
     assert report["units"][1] == {"fold": 1, "seed": 0, "macro_auc": 0.8, "skipped": list(FINDINGS[1:])}
+
+
+def test_the_report_gives_the_spread_of_macro_auc_over_seeds_per_fold():
+    def result(macro):
+        return AucResult(macro, dict.fromkeys(FINDINGS, macro), [])
+
+    report = experiment_report(
+        {(0, 0): result(0.6), (0, 1): result(0.7), (0, 2): result(0.8), (1, 0): result(0.5)}
+    )
+
+    assert report["seed_spread"] == [
+        {
+            "fold": 0,
+            "seeds": [0, 1, 2],
+            "macro_auc_mean": pytest.approx(0.7),
+            "macro_auc_std": pytest.approx(0.1),
+            "macro_auc_min": pytest.approx(0.6),
+            "macro_auc_max": pytest.approx(0.8),
+        }
+    ]
+
+
+def test_a_report_of_one_seed_per_fold_has_no_seed_spread():
+    report = experiment_report({(0, 0): AucResult(0.6, dict.fromkeys(FINDINGS, 0.6), [])})
+
+    assert report["seed_spread"] == []
+
+
+@pytest.fixture(scope="module")
+def held_out(tmp_path_factory):
+    root = tmp_path_factory.mktemp("held-out")
+    config, paths_yaml = write_experiment(root, HELD_OUT, labelled=len(HELD_OUT_LABELLED))
+    paths = load_paths("synthetic", paths_yaml)
+    report = run_experiment(load_config(config), root / "run", paths, CPU)
+    return root / "run", report
+
+
+def test_held_out_labelled_studies_are_neither_trained_nor_validated_on(held_out):
+    run_dir, _ = held_out
+
+    oof = pd.concat(pd.read_parquet(run_dir / f"fold{f}-seed0" / "oof.parquet") for f in (0, 1))
+
+    assert len(oof) > 0
+    assert not set(oof["StudyInstanceUID"]) & set(HELD_OUT_LABELLED)
+    for fold in (0, 1):
+        log = json.loads((run_dir / f"fold{fold}-seed0" / "history.json").read_text(encoding="utf8"))
+        assert log[-1]["ended"] == "finished"
+
+
+def test_each_unit_predicts_the_held_out_labelled_studies_with_its_best_epoch(held_out):
+    run_dir, _ = held_out
+    unit = run_dir / "fold0-seed0"
+
+    best = torch.load(unit / "best.pt", map_location="cpu", weights_only=False)
+    external = pd.read_parquet(unit / "external.parquet")
+
+    assert sorted(external["StudyInstanceUID"]) == HELD_OUT_LABELLED
+    expected = pd.read_parquet(unit / "predictions" / f"external-epoch-{best['epoch']:03d}.parquet")
+    pd.testing.assert_frame_equal(external, expected)
+
+
+def test_the_external_check_scores_the_mean_of_every_units_predictions_against_the_annotations(held_out):
+    run_dir, report = held_out
+    study_table = pd.read_csv(run_dir.parent / "cache" / "tables" / "train.csv").set_index("StudyInstanceUID")
+
+    mean = (
+        pd.concat(pd.read_parquet(run_dir / f"fold{f}-seed0" / "external.parquet") for f in (0, 1))
+        .groupby("StudyInstanceUID")[list(FINDINGS)]
+        .mean()
+    )
+    annotations = study_table.loc[mean.index, list(FINDINGS)].to_numpy()
+    expected = macro_auc(annotations, np.ones_like(annotations), mean.to_numpy())
+
+    assert report["external"]["held_out"] is True
+    assert report["external"]["studies"] == len(HELD_OUT_LABELLED)
+    assert report["external"]["units"] == 2
+    assert report["external"]["macro_auc"] == pytest.approx(expected.macro)
+    assert "External check" in (run_dir / "report.md").read_text(encoding="utf8")
+
+
+def test_without_hold_out_the_external_check_scores_the_labelled_studies_oof(finished):
+    run_dir, report = finished
+    study_table = pd.read_csv(run_dir.parent / "cache" / "tables" / "train.csv").set_index("StudyInstanceUID")
+
+    oof = pd.read_parquet(run_dir / "fold0-seed0" / "oof.parquet").set_index("StudyInstanceUID")
+    annotations = study_table.loc[oof.index, list(FINDINGS)].to_numpy()
+    expected = macro_auc(annotations, np.ones_like(annotations), oof[list(FINDINGS)].to_numpy())
+
+    assert report["external"]["held_out"] is False
+    assert report["external"]["studies"] == len(oof)
+    assert report["external"]["macro_auc"] == _json_or_none(expected.macro)
+    assert not (run_dir / "fold0-seed0" / "external.parquet").exists()
 
 
 def test_the_script_trains_one_limited_epoch(tmp_path):

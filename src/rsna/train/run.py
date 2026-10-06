@@ -11,6 +11,13 @@ probabilities per epoch), `oof.parquet` (the final epoch's, the unit's OOF) and 
 (one segment per process that worked on the unit). A unit is finished when its history's last
 segment ended `finished`; a rerun skips it and resumes any other from `last.pt`.
 
+With `data.hold_out_labelled`, the Labelled Studies are neither trained nor validated on: every
+epoch also predicts them (`predictions/external-epoch-NNN.parquet`), and a finished unit keeps the
+`best` epoch's as `external.parquet`. The report's external check scores the mean over units of
+those predictions per Labelled Study (or, without the switch, of their OOF) against the
+annotations; its seed spread gives, for each fold trained under several seeds, the spread of
+their macro AUC (the noise floor).
+
 A `STOP` file in the run directory, SIGINT or SIGTERM stops the run after the current optimizer
 step: the unit saves `last.pt` with that step, records the segment as `stopped`, and
 `run_experiment` returns `None`. A second SIGINT kills the process at once. The file is removed
@@ -64,7 +71,7 @@ from rsna.data.dataset import (
     epoch_batches,
     rank_shard,
 )
-from rsna.data.tables import FINDINGS, assign_folds, load_series_table, load_study_table
+from rsna.data.tables import FINDINGS, assign_folds, labelled_studies, load_series_table, load_study_table
 from rsna.data.targets import load_targets, trained_studies
 from rsna.models.study_model import StudyModel, build_model
 from rsna.preprocess.preprocessing_pass import head_commit
@@ -79,6 +86,7 @@ CHECKPOINT_FILE = "last.pt"
 BEST_FILE = "best.pt"
 HISTORY_FILE = "history.json"
 OOF_FILE = "oof.parquet"
+EXTERNAL_FILE = "external.parquet"
 PREDICTIONS_DIR = "predictions"
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
@@ -124,6 +132,22 @@ class _Inputs:
     targets: pd.DataFrame
     folds: pd.DataFrame
     headers: pd.DataFrame
+    annotations: pd.DataFrame  # the Labelled Studies' 12 annotated values, indexed by Study
+
+
+@dataclass(frozen=True)
+class ExternalCheck:
+    """The external check of an experiment on the Labelled Studies.
+
+    `result` scores the mean over `units` run units of each Labelled Study's probabilities against
+    its annotations, over `studies` Studies; `held_out` says whether the units held the Labelled
+    Studies out (predictions of each unit's `best` model) or trained on them (their OOF).
+    """
+
+    result: AucResult
+    held_out: bool
+    studies: int
+    units: int
 
 
 @dataclass(frozen=True)
@@ -349,7 +373,7 @@ def _run_rank(job: _Job, rank: _Rank) -> dict | None:
                 datasets = _datasets(job.cfg, inputs, fold, seed, job.limit)
                 if _finished(directory):
                     log.info("fold %d seed %d: finished, skipped", fold, seed)
-                    scores[fold, seed] = _score(directory, datasets[1])
+                    scores[fold, seed] = _score(directory, datasets.validation)
                     continue
                 if stop():  # requested during the previous unit's last step or validation
                     log.info(
@@ -364,7 +388,7 @@ def _run_rank(job: _Job, rank: _Rank) -> dict | None:
                     log.info("stopped; rerun the same command to resume")
                     return None
                 scores[fold, seed] = result
-        report = experiment_report(scores)
+        report = experiment_report(scores, _external_check(job, inputs))
         if rank.writer:
             (job.run_dir / REPORT_JSON).write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
             (job.run_dir / REPORT_MD).write_text(_render(report), encoding="utf8")
@@ -375,12 +399,17 @@ def _run_rank(job: _Job, rank: _Rank) -> dict | None:
             handler.close()
 
 
-def experiment_report(scores: dict[tuple[int, int], AucResult]) -> dict:
+def experiment_report(
+    scores: dict[tuple[int, int], AucResult], external: ExternalCheck | None = None
+) -> dict:
     """The experiment report of unit scores keyed by (fold, seed); JSON-ready (NaN is `None`).
 
     Keys: `units` (per unit, in key order: `fold`, `seed`, `macro_auc`, `skipped` Findings),
-    `macro_auc_mean` (mean over units with a macro AUC) and `per_finding` (mean over units that
-    scored the Finding).
+    `macro_auc_mean` (mean over units with a macro AUC), `per_finding` (mean over units that
+    scored the Finding), `seed_spread` (per fold with a macro AUC under two or more seeds:
+    `fold`, `seeds`, and the `macro_auc_` `mean`, sample `std`, `min` and `max` over them) and
+    `external` (`None` without `external`, else `held_out`, `studies`, `units`, `macro_auc`,
+    `per_finding`, `skipped`).
     """
     units = [
         {"fold": fold, "seed": seed, "macro_auc": _json(result.macro), "skipped": result.skipped}
@@ -394,7 +423,62 @@ def experiment_report(scores: dict[tuple[int, int], AucResult]) -> dict:
         "units": units,
         "macro_auc_mean": _json(_nanmean([result.macro for result in scores.values()])),
         "per_finding": per_finding,
+        "seed_spread": _seed_spread(scores),
+        "external": None if external is None else _external_report(external),
     }
+
+
+def _seed_spread(scores: dict[tuple[int, int], AucResult]) -> list[dict]:
+    spread = []
+    for fold in sorted({fold for fold, _ in scores}):
+        by_seed = {
+            seed: result.macro
+            for (f, seed), result in sorted(scores.items())
+            if f == fold and not math.isnan(result.macro)
+        }
+        if len(by_seed) < 2:
+            continue
+        aucs = np.array(list(by_seed.values()))
+        spread.append(
+            {
+                "fold": fold,
+                "seeds": list(by_seed),
+                "macro_auc_mean": float(aucs.mean()),
+                "macro_auc_std": float(aucs.std(ddof=1)),
+                "macro_auc_min": float(aucs.min()),
+                "macro_auc_max": float(aucs.max()),
+            }
+        )
+    return spread
+
+
+def _external_report(external: ExternalCheck) -> dict:
+    result = external.result
+    return {
+        "held_out": external.held_out,
+        "studies": external.studies,
+        "units": external.units,
+        "macro_auc": _json(result.macro),
+        "per_finding": {finding: _json(auc) for finding, auc in result.per_finding.items()},
+        "skipped": result.skipped,
+    }
+
+
+def _external_check(job: _Job, inputs: _Inputs) -> ExternalCheck | None:
+    # None when no unit predicted a Labelled Study (e.g. a smoke run limited to Report-only ones).
+    held_out = job.cfg["data"]["hold_out_labelled"]
+    directories = [unit_dir(job.run_dir, *unit) for unit in units(job.cfg)]
+    if held_out:
+        frames = [pd.read_parquet(directory / EXTERNAL_FILE) for directory in directories]
+    else:
+        frames = [pd.read_parquet(directory / OOF_FILE) for directory in directories]
+        frames = [frame[frame["StudyInstanceUID"].isin(inputs.annotations.index)] for frame in frames]
+    probs = pd.concat(frames).groupby("StudyInstanceUID")[list(FINDINGS)].mean()
+    if probs.empty:
+        return None
+    annotations = inputs.annotations.loc[probs.index].to_numpy()
+    result = macro_auc(annotations, np.ones_like(annotations), probs.to_numpy())
+    return ExternalCheck(result, held_out, studies=len(probs), units=len(frames))
 
 
 def _check_resumable(cfg: dict, run_dir: Path, unit_dirs: list[Path], overrides: dict) -> None:
@@ -434,6 +518,7 @@ def _load_inputs(cfg: dict, paths: Paths) -> _Inputs:
     series_table = load_series_table(paths.tables)
     cache_dir = resolve_version(paths.cache, paths.ram_cache, cfg["data"]["cache_version"])
     headers = read_table(paths.cache / HEADER_TABLE_FILE)
+    labelled = study_table[study_table["StudyInstanceUID"].isin(labelled_studies(study_table))]
     return _Inputs(
         series_table=series_table[series_table["split"] == "train"],
         cache_index=read_index(cache_dir),
@@ -441,6 +526,7 @@ def _load_inputs(cfg: dict, paths: Paths) -> _Inputs:
         targets=load_targets(paths.cache, cfg["data"]["targets"], study_table),
         folds=assign_folds(study_table, headers, cfg["cv_seed"]),
         headers=headers,
+        annotations=labelled.set_index("StudyInstanceUID")[list(FINDINGS)].sort_index(),
     )
 
 
@@ -449,11 +535,17 @@ def unit_dir(run_dir: Path, fold: int, seed: int) -> Path:
     return run_dir / f"fold{fold}-seed{seed}"
 
 
-def _datasets(
-    cfg: dict, inputs: _Inputs, fold: int, seed: int, limit: int | None
-) -> tuple[StudyDataset, StudyDataset]:
-    # (train, validation) of the unit (fold, seed); only training augments.
-    weighted = trained_studies(inputs.targets)
+@dataclass(frozen=True)
+class _Datasets:
+    # A unit's Studies; only training augments. `external`: the held-out Labelled Studies, or None.
+    train: StudyDataset
+    validation: StudyDataset
+    external: StudyDataset | None
+
+
+def _datasets(cfg: dict, inputs: _Inputs, fold: int, seed: int, limit: int | None) -> _Datasets:
+    held_out = inputs.annotations.index if cfg["data"]["hold_out_labelled"] else ()
+    weighted = trained_studies(inputs.targets, held_out)
     in_fold = inputs.folds["fold"] == fold
     train = _dataset(
         cfg, inputs, inputs.folds.loc[~in_fold, "StudyInstanceUID"], weighted, limit, seed=seed, training=True
@@ -461,14 +553,17 @@ def _datasets(
     validation = _dataset(
         cfg, inputs, inputs.folds.loc[in_fold, "StudyInstanceUID"], weighted, limit, seed=seed, training=False
     )
-    return train, validation
+    external = None
+    if len(held_out):
+        external = _dataset(cfg, inputs, pd.Series(held_out), set(held_out), limit, seed=seed, training=False)
+    return _Datasets(train, validation, external)
 
 
 def _train_unit(
     job: _Job,
     rank: _Rank,
     unit_dir: Path,
-    datasets: tuple[StudyDataset, StudyDataset],
+    datasets: _Datasets,
     *,
     fold: int,
     seed: int,
@@ -477,7 +572,7 @@ def _train_unit(
     # The unit's result, or None when `stop` ended it early.
     train_cfg = job.cfg["train"]
     seed_everything(seed, train_cfg["deterministic"])
-    train_ds, val_ds = datasets
+    train_ds, val_ds, external_ds = datasets.train, datasets.validation, datasets.external
     log.info("fold %d seed %d: %d train, %d validation Studies", fold, seed, len(train_ds), len(val_ds))
     epochs = job.epochs
     steps_per_epoch = math.ceil(len(train_ds) / train_cfg["global_batch"])
@@ -507,9 +602,18 @@ def _train_unit(
             )
             result = macro_auc(val_ds.targets, val_ds.weights, predictions)
             table = _prediction_table(predictions, val_ds, fold, seed)
+            if external_ds is not None:
+                external = _predict_shared(
+                    unit.model, external_ds, epoch, job=job, rank=rank, autocast=unit.autocast
+                )
+                external = _prediction_table(external, external_ds, fold, seed)
             final = epoch == epochs - 1
             if rank.writer:
                 _write_atomically(_predictions_file(unit_dir, epoch), _write_parquet, table)
+                if external_ds is not None:
+                    _write_atomically(
+                        _predictions_file(unit_dir, epoch, "external-"), _write_parquet, external
+                    )
                 if final:  # before the checkpoint that records the unit as finished
                     _write_atomically(unit_dir / OOF_FILE, _write_parquet, table)
             stopping = not final and stop()
@@ -526,6 +630,9 @@ def _train_unit(
             if stopping:
                 log.info("%s: stopped (%s) after epoch %d, saved", where, stop.reason, epoch)
                 return None
+        if external_ds is not None and rank.writer:  # before the history records the unit as finished
+            best = _predictions_file(unit_dir, unit.best_epoch, "external-")
+            _write_atomically(unit_dir / EXTERNAL_FILE, _write_parquet, pd.read_parquet(best))
     except BaseException:
         unit.end("crashed")
         raise
@@ -598,6 +705,7 @@ class _Unit:
         schedule = _warmup_cosine(train_cfg["warmup_epochs"] * steps_per_epoch, job.epochs * steps_per_epoch)
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, schedule)
         self.best_auc: float | None = None
+        self.best_epoch: int | None = None
         self.history: list[dict] = _read_history(unit_dir)
         self.segment: dict = {}
 
@@ -605,7 +713,7 @@ class _Unit:
         # Loads `last` and the `best` AUC if present; returns the (epoch, step) to continue at.
         if (self.unit_dir / BEST_FILE).exists():
             best = torch.load(self.unit_dir / BEST_FILE, map_location="cpu", mmap=True, weights_only=False)
-            self.best_auc = best["cv_auc"]
+            self.best_auc, self.best_epoch = best["cv_auc"], best["epoch"]
         if not (self.unit_dir / CHECKPOINT_FILE).exists():
             return 0, 0
         checkpoint = torch.load(self.unit_dir / CHECKPOINT_FILE, map_location=self.device, weights_only=False)
@@ -678,7 +786,7 @@ class _Unit:
         if final or stopping:
             self._mark("finished" if final else "stopped")
         if self.best_auc is None or _better(cv_auc, self.best_auc):
-            self.best_auc = cv_auc
+            self.best_auc, self.best_epoch = cv_auc, epoch
             self._save(BEST_FILE, epoch, steps, cv_auc)
         self._save(CHECKPOINT_FILE, epoch, steps, cv_auc)
         if stopping:
@@ -884,8 +992,8 @@ def _better(auc: float, best: float) -> bool:
     return auc > best or (math.isnan(best) and not math.isnan(auc))
 
 
-def _predictions_file(unit_dir: Path, epoch: int) -> Path:
-    return unit_dir / PREDICTIONS_DIR / f"epoch-{epoch:03d}.parquet"
+def _predictions_file(unit_dir: Path, epoch: int, prefix: str = "") -> Path:
+    return unit_dir / PREDICTIONS_DIR / f"{prefix}epoch-{epoch:03d}.parquet"
 
 
 def _now() -> str:
@@ -1028,4 +1136,19 @@ def _render(report: dict) -> str:
     lines += ["", f"Mean macro AUC over units: {number(report['macro_auc_mean'])}", ""]
     lines += ["| Finding | AUC (mean over units) |", "|---|---|"]
     lines += [f"| {finding} | {number(auc)} |" for finding, auc in report["per_finding"].items()]
+    if report["seed_spread"]:
+        lines += ["", "| fold | seeds | macro AUC mean | std | min | max |", "|---|---|---|---|---|---|"]
+        lines += [
+            f"| {s['fold']} | {', '.join(map(str, s['seeds']))} | {number(s['macro_auc_mean'])} | "
+            f"{number(s['macro_auc_std'])} | {number(s['macro_auc_min'])} | {number(s['macro_auc_max'])} |"
+            for s in report["seed_spread"]
+        ]
+    external = report["external"]
+    if external is not None:
+        how = "held out, best models" if external["held_out"] else "trained on, OOF"
+        studies, n_units = external["studies"], external["units"]
+        lines += ["", f"## External check: {studies} Labelled Studies ({how}), mean of {n_units} units", ""]
+        lines += [f"Macro AUC against the annotations: {number(external['macro_auc'])}", ""]
+        lines += ["| Finding | AUC |", "|---|---|"]
+        lines += [f"| {finding} | {number(auc)} |" for finding, auc in external["per_finding"].items()]
     return "\n".join(lines) + "\n"

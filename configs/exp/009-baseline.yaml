@@ -1,0 +1,6 @@
+# Milestone 5 baseline (ticket 15, spec stories 5-6, 47, 62-66): 5 folds x seed 0 on Derived Labels
+# v0 with the 58 Labelled Studies held out as the external check. Everything else is the base.
+# Note: docs/experiments/009-baseline.md.
+data:
+  targets: derived-v0
+  hold_out_labelled: true

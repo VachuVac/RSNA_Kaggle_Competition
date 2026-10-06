@@ -1,0 +1,8 @@
+# Noise floor of the milestone 5 baseline (ticket 15, spec story 66): 009's config on fold 0 under
+# seeds 0-2; the spread of fold-0 macro AUC is what later ablations are judged against.
+# Note: docs/experiments/010-noise-floor.md.
+folds: [0]
+seeds: [0, 1, 2]
+data:
+  targets: derived-v0
+  hold_out_labelled: true

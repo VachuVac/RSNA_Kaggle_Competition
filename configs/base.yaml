@@ -12,6 +12,7 @@ cv_seed: 0                      # rsna.data.tables.assign_folds; independent of 
 data:
   cache_version: s256-mmpad-p005-995   # Cache v1 (docs/experiments/002-preprocessing-pass.md)
   targets: ???                  # Training Target version in cache/targets/ (rsna.data.targets)
+  hold_out_labelled: false      # true: Labelled Studies neither trained nor validated on; the external check
   slices_per_series: 24         # K, uniform resampling over the whole Series
   max_series: 8                 # per Study (94 % of train Studies have 8 or fewer)
 

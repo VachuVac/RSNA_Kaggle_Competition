@@ -162,6 +162,12 @@ def test_macro_kappa_skips_a_finding_with_one_class_only():
     assert result.macro_kappa == pytest.approx((0.55 + 10 * 1.0) / 11)
 
 
+def test_macro_kappa_over_named_findings_leaves_the_others_out():
+    derived, table, studies = agreement_inputs()
+    others = [f for f in FINDINGS if f != "ACL"]
+    assert agreement(derived, table, studies).macro_kappa_over(others) == pytest.approx(1.0)
+
+
 def test_agreement_refuses_a_study_that_is_not_labelled():
     derived, table, studies = agreement_inputs()
     table.loc[0, "ACL"] = np.nan

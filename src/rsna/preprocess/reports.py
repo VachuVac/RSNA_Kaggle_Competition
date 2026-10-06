@@ -212,7 +212,11 @@ class Agreement:
     @property
     def macro_kappa(self) -> float:
         """Mean κ over the Findings where it is defined; NaN when it is defined for none."""
-        kappa = self.findings["kappa"].dropna()
+        return self.macro_kappa_over(FINDINGS)
+
+    def macro_kappa_over(self, findings: Iterable[str]) -> float:
+        """Mean κ over `findings` (e.g. those with weight 1 in a version) where it is defined."""
+        kappa = self.findings.loc[list(findings), "kappa"].dropna()
         return float(kappa.mean()) if len(kappa) else float("nan")
 
 

@@ -21,3 +21,6 @@ mapping:
 # half its annotated positives are not mentioned in the Report (`not mentioned` -> 0 does not
 # hold), and stated synovitis is often annotated 0.
 weight_zero: [Synovitis]
+# The v0 bar (locked macro κ >= 0.6) is read over the Findings with weight 1 here (11), since a
+# weight-0 Finding carries no Derived Label in this version; the ledger keeps κ for all 12.
+# Decided before the locked split was scored (ticket 06).

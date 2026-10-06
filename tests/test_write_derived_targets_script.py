@@ -83,6 +83,14 @@ def run(paths_yaml: Path, config: Path, *extra: str) -> subprocess.CompletedProc
     return subprocess.run(cmd, capture_output=True, text=True, check=False, encoding="utf8")
 
 
+def commit(repo: Path) -> None:
+    # The image's system hook runs the project's pre-commit config, which this throwaway repo lacks.
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    git += ["-c", f"core.hooksPath={repo / 'no-hooks'}"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+
+
 def ledger(tmp_path: Path) -> list[dict]:
     path = tmp_path / "cache" / "derived-labels" / "locked-ledger.jsonl"
     return (
@@ -140,6 +148,7 @@ def test_locked_split_is_not_scored_without_the_flag(tmp_path, synthetic_paths_y
 
 def test_locked_score_goes_to_the_ledger(tmp_path, synthetic_paths_yaml):
     config = setup(tmp_path)
+    commit(tmp_path)
 
     result = run(synthetic_paths_yaml, config, "--score-locked")
 
@@ -154,6 +163,7 @@ def test_locked_macro_kappa_is_printed_over_all_findings_and_over_the_weighted_o
     tmp_path, synthetic_paths_yaml
 ):
     config = setup(tmp_path)
+    commit(tmp_path)
 
     result = run(synthetic_paths_yaml, config, "--score-locked")
 
@@ -163,6 +173,7 @@ def test_locked_macro_kappa_is_printed_over_all_findings_and_over_the_weighted_o
 
 def test_second_locked_score_of_a_version_exits_1(tmp_path, synthetic_paths_yaml):
     config = setup(tmp_path)
+    commit(tmp_path)
     run(synthetic_paths_yaml, config, "--score-locked")
 
     result = run(synthetic_paths_yaml, config, "--score-locked")
@@ -170,3 +181,13 @@ def test_second_locked_score_of_a_version_exits_1(tmp_path, synthetic_paths_yaml
     assert result.returncode == 1
     assert "already has a locked-split score" in result.stderr
     assert len(ledger(tmp_path)) == 1
+
+
+def test_locked_split_is_not_scored_without_a_git_commit(tmp_path, synthetic_paths_yaml):
+    config = setup(tmp_path)
+
+    result = run(synthetic_paths_yaml, config, "--score-locked")
+
+    assert result.returncode == 1
+    assert "no git commit" in result.stderr
+    assert ledger(tmp_path) == []

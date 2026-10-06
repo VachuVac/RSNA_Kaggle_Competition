@@ -22,7 +22,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from rsna.data.tables import FINDINGS, labelled_studies
+from rsna.data.tables import FINDINGS, labelled_prevalence, labelled_studies
 from rsna.data.targets import (
     COLUMNS,
     SOURCE_ANNOTATION,
@@ -287,20 +287,19 @@ def prevalence(targets: pd.DataFrame, study_table: pd.DataFrame) -> pd.DataFrame
     `report-only` (mean Derived Label over the Report-only Studies with weight 1; NaN when none
     has weight 1) and `report-only weighted` (the share of Report-only Studies with weight 1).
     """
-    by_study = targets.set_index(targets["StudyInstanceUID"].astype(str))
-    labelled = by_study.index.isin(labelled_studies(study_table))
-    report_only = by_study[~labelled]
+    report_only = targets[~targets["StudyInstanceUID"].astype(str).isin(labelled_studies(study_table))]
+    annotated = labelled_prevalence(study_table)
     rows = {}
     for finding, weight_column in zip(FINDINGS, WEIGHT_COLUMNS, strict=True):
         weighted = report_only[weight_column] == 1.0
         rows[finding] = {
-            "labelled": by_study.loc[labelled, finding].mean(),
+            "labelled": annotated[finding],
             "report-only": report_only.loc[weighted, finding].mean(),
             "report-only weighted": weighted.mean(),
         }
-    found = pd.DataFrame.from_dict(rows, orient="index")
-    found.index.name = "Finding"
-    return found
+    by_finding = pd.DataFrame.from_dict(rows, orient="index")
+    by_finding.index.name = "Finding"
+    return by_finding
 
 
 def status_changes(first: pd.DataFrame, second: pd.DataFrame) -> pd.Series:

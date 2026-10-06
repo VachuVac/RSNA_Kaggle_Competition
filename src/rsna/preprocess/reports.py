@@ -228,19 +228,7 @@ def agreement(derived: pd.DataFrame, study_table: pd.DataFrame, studies: Iterabl
         ValueError: a Study in `studies` is repeated, is not Labelled or has no row in `derived`;
             a weight is not 0 or 1; or a compared Derived Label is not 0 or 1.
     """
-    studies = list(studies)
-    repeated = sorted({study for study, n in Counter(studies).items() if n > 1})
-    if repeated:
-        raise ValueError(f"{len(repeated)} Studies are listed more than once: {repeated[:5]}")
-    not_labelled = sorted(set(studies) - labelled_studies(study_table))
-    if not_labelled:
-        raise ValueError(f"{len(not_labelled)} Studies are not Labelled: {not_labelled[:5]}")
-    missing = sorted(set(studies) - set(derived["StudyInstanceUID"]))
-    if missing:
-        raise ValueError(f"{len(missing)} Studies have no Derived Label row: {missing[:5]}")
-    annotated = study_table.set_index("StudyInstanceUID").loc[studies]
-    mapped = derived.set_index("StudyInstanceUID").loc[studies]
-
+    studies, annotated, mapped = _compared(derived, study_table, studies)
     rows = {}
     for finding, weight in zip(FINDINGS, WEIGHT_COLUMNS, strict=True):
         weights = mapped[weight].to_numpy()
@@ -256,6 +244,44 @@ def agreement(derived: pd.DataFrame, study_table: pd.DataFrame, studies: Iterabl
             "excluded positives": 1 - compared[positive].mean() if positive.any() else np.nan,
         }
     return Agreement(pd.DataFrame.from_dict(rows, orient="index")[list(AGREEMENT_COLUMNS)])
+
+
+def disagreements(derived: pd.DataFrame, study_table: pd.DataFrame, studies: Iterable[str]) -> pd.DataFrame:
+    """Each (Study, Finding) of `studies` where the Derived Label is not the annotation.
+
+    Inputs as for `agreement`. A Finding with weight 0 for a Study is listed too (it is excluded
+    from the comparison), with `derived` NaN. Columns `StudyInstanceUID`, `Finding`, `annotation`,
+    `derived`; rows by Finding in `FINDINGS` order, then in the order of `studies`.
+
+    Raises:
+        ValueError: a Study in `studies` is repeated, is not Labelled or has no row in `derived`.
+    """
+    studies, annotated, mapped = _compared(derived, study_table, studies)
+    rows = []
+    for finding, weight in zip(FINDINGS, WEIGHT_COLUMNS, strict=True):
+        value = mapped[finding].where(mapped[weight] == 1.0)
+        differs = value.isna() | (value != annotated[finding])
+        truth = annotated[finding]
+        rows += [(study, finding, truth[study], value[study]) for study in value.index[differs]]
+    return pd.DataFrame(rows, columns=["StudyInstanceUID", "Finding", "annotation", "derived"])
+
+
+def _compared(
+    derived: pd.DataFrame, study_table: pd.DataFrame, studies: Iterable[str]
+) -> tuple[list[str], pd.DataFrame, pd.DataFrame]:
+    """`studies` as a list, and their annotation and Derived Label rows in that order."""
+    studies = list(studies)
+    repeated = sorted({study for study, n in Counter(studies).items() if n > 1})
+    if repeated:
+        raise ValueError(f"{len(repeated)} Studies are listed more than once: {repeated[:5]}")
+    not_labelled = sorted(set(studies) - labelled_studies(study_table))
+    if not_labelled:
+        raise ValueError(f"{len(not_labelled)} Studies are not Labelled: {not_labelled[:5]}")
+    missing = sorted(set(studies) - set(derived["StudyInstanceUID"]))
+    if missing:
+        raise ValueError(f"{len(missing)} Studies have no Derived Label row: {missing[:5]}")
+    annotated = study_table.set_index("StudyInstanceUID").loc[studies]
+    return studies, annotated, derived.set_index("StudyInstanceUID").loc[studies]
 
 
 def _agreement_row(truth: np.ndarray, predicted: np.ndarray) -> dict[str, float]:

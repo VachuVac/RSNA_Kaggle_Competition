@@ -143,17 +143,31 @@ def definitions_path(labels_dir: Path, definitions: str) -> Path:
 
 
 def answer_schema() -> dict:
-    """JSON Schema of an answer: one `{status, evidence}` object per Finding, all required."""
+    """JSON Schema of an answer: one `{status, evidence}` object per Finding, all required.
+
+    Evidence is "" for `not mentioned` and non-empty for every other status, so the constrained
+    decoder cannot produce the evidence-less answer `parse_answer` would refuse.
+    """
+    stated = [s for s in STATUSES if s != NOT_MENTIONED]
     entry = {
-        "type": "object",
-        "properties": {"status": {"enum": list(STATUSES)}, "evidence": {"type": "string"}},
-        "required": ["status", "evidence"],
-        "additionalProperties": False,
+        "anyOf": [
+            _entry_schema({"const": NOT_MENTIONED}, {"const": ""}),
+            _entry_schema({"enum": stated}, {"type": "string", "minLength": 1}),
+        ]
     }
     return {
         "type": "object",
         "properties": dict.fromkeys(FINDINGS, entry),
         "required": list(FINDINGS),
+        "additionalProperties": False,
+    }
+
+
+def _entry_schema(status: dict, evidence: dict) -> dict:
+    return {
+        "type": "object",
+        "properties": {"status": status, "evidence": evidence},
+        "required": ["status", "evidence"],
         "additionalProperties": False,
     }
 

@@ -246,20 +246,56 @@ def statuses_to_targets(
 
     targets = pd.DataFrame({"StudyInstanceUID": uids, "source": derived_source(config.version)})
     targets.loc[labelled, "source"] = SOURCE_ANNOTATION
-    report_only = by_study.reindex(uids[~labelled])
-    values = {status: value for status, (value, _) in config.mapping.items()}
-    weights = {status: weight for status, (_, weight) in config.mapping.items()}
-    for finding, status_column, weight_column in zip(FINDINGS, STATUS_COLUMNS, WEIGHT_COLUMNS, strict=True):
+    report_only = mapped_statuses(by_study.reindex(uids[~labelled]).reset_index(), config)
+    for finding, weight_column in zip(FINDINGS, WEIGHT_COLUMNS, strict=True):
         targets[finding] = study_table[finding].astype(float)
-        targets.loc[~labelled, finding] = report_only[status_column].map(values).to_numpy()
+        targets.loc[~labelled, finding] = report_only[finding].to_numpy()
         targets[weight_column] = 1.0
         if finding in config.weight_zero:
             targets.loc[~labelled, weight_column] = 0.0
         else:
-            targets.loc[~labelled, weight_column] = report_only[status_column].map(weights).to_numpy()
+            targets.loc[~labelled, weight_column] = report_only[weight_column].to_numpy()
     targets = targets[list(COLUMNS)].reset_index(drop=True)
     validate_targets(targets, study_table)
     return targets
+
+
+def mapped_statuses(statuses: pd.DataFrame, config: LabellerConfig) -> pd.DataFrame:
+    """Each status row's Derived Labels under `config.mapping`, Labelled Studies included.
+
+    The table `rsna.preprocess.reports.agreement` compares with the annotations: one row per row
+    of `statuses` in its order, columns `StudyInstanceUID`, a 0/1 value per Finding and its weight
+    (`WEIGHT_COLUMNS`). Unlike `statuses_to_targets`, no annotation is put back and
+    `config.weight_zero` is not applied, so the agreement measures what the labeller read for
+    every Finding, including those later kept out of training. `statuses` is not validated here.
+    """
+    values = {status: value for status, (value, _) in config.mapping.items()}
+    weights = {status: weight for status, (_, weight) in config.mapping.items()}
+    mapped = pd.DataFrame({"StudyInstanceUID": statuses["StudyInstanceUID"].astype(str).to_numpy()})
+    for finding, status_column in zip(FINDINGS, STATUS_COLUMNS, strict=True):
+        mapped[finding] = statuses[status_column].map(values).to_numpy()
+    for weight_column, status_column in zip(WEIGHT_COLUMNS, STATUS_COLUMNS, strict=True):
+        mapped[weight_column] = statuses[status_column].map(weights).to_numpy()
+    return mapped
+
+
+def status_changes(first: pd.DataFrame, second: pd.DataFrame) -> pd.Series:
+    """Share of the Studies in both Report Status tables whose status differs, per Finding.
+
+    Measures rerun determinism: two runs of one config, compared over the Studies they share.
+    The index is `FINDINGS`; the mean over it is the share of changed status cells.
+
+    Raises:
+        ValueError: the tables have no Study in common.
+    """
+    first_rows = first.set_index(first["StudyInstanceUID"].astype(str))
+    second_rows = second.set_index(second["StudyInstanceUID"].astype(str))
+    common = first_rows.index.intersection(second_rows.index)
+    if common.empty:
+        raise ValueError("the two Report Status tables have no Study in common")
+    columns = list(STATUS_COLUMNS)
+    changed = first_rows.loc[common, columns].to_numpy() != second_rows.loc[common, columns].to_numpy()
+    return pd.Series(changed.mean(axis=0), index=list(FINDINGS), name="changed")
 
 
 def _whole(value: object) -> int:

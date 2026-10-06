@@ -1,0 +1,151 @@
+# Finding definitions v2 (milestone 6, ticket 05): v1 with an Effusion size threshold. The prompt
+# of the labelling run, read by rsna.preprocess.labelling.load_definitions. A labeller config
+# names it by `definitions: v2`.
+# Any change here changes the prompt hash, so a resumed run refuses it: name a new version instead.
+# Every example below is invented for this file (spec story 2); none comes from train.csv.
+instructions: |-
+  You read one knee MRI report at a time and record what it says about twelve findings.
+  Reports come from many hospitals and are written in many languages (English, Spanish, Turkish,
+  Croatian, Greek, German, Bulgarian, Dutch, French and others). Read each report in its own
+  language; do not translate it.
+
+  Give every finding exactly one status:
+  - "present": the report states the finding, in the findings or in the conclusion.
+  - "absent": the report states that the finding is not there, or describes the structure it
+    concerns as normal or intact.
+  - "uncertain": the report hedges ("possible", "suspected", "probable", "cannot be excluded",
+    "X versus Y"), or describes one of the borderline cases that a definition below calls uncertain.
+  - "not mentioned": the report says nothing about the finding or the structure it concerns.
+
+  Judge the imaged knee as the report describes it. A clinical question or history alone
+  ("suspected ACL tear?") is not evidence; use it only when the findings confirm it. When the
+  findings and the conclusion disagree, follow the conclusion.
+
+  For every status except "not mentioned", copy a short evidence phrase (at most 15 words)
+  verbatim from the report, in the report's language. For "not mentioned", the evidence is "".
+  Answer with one JSON object only: one key per finding, each {"status": ..., "evidence": ...}.
+findings:
+  ACL: >-
+    Tear of the anterior cruciate ligament: a complete or full-thickness tear, rupture or
+    avulsion, or a tear stated without a grade. Absent: a partial, interstitial, low-grade or
+    grade I-II tear or injury, a sprain or strain, mucoid degeneration, cystic change or
+    thickening, or a ligament described as intact or normal. Uncertain: a reconstructed ACL
+    (graft) that is intact. A torn graft is present.
+  MCL: >-
+    Injury of the medial collateral ligament: a complete or partial tear, or a grade II or III
+    injury. Uncertain: a sprain, a grade I injury, or oedema around the ligament without a
+    stated tear. Absent when it is described as intact or normal. The medial patellofemoral
+    ligament (MPFL) and the medial retinaculum are not the MCL.
+  Medial Meniscus: >-
+    Tear of the medial meniscus of any type (horizontal, oblique, radial, longitudinal,
+    bucket-handle, complex, root tear, flap), including a tear reaching the articular surface
+    and a displaced fragment. Absent: degeneration or intrasubstance signal without a stated
+    tear (including signal of grade 1, 2 or 2a), or a normal meniscus. Uncertain: a possible
+    tear, "tear versus degeneration", or a partial meniscectomy without a new tear.
+  Lateral Meniscus: >-
+    Tear of the lateral meniscus, by the same rules as the medial meniscus. A discoid lateral
+    meniscus without a tear is absent.
+  Medial OA: >-
+    Osteoarthritis of the medial tibiofemoral compartment (medial femoral condyle, medial tibial
+    plateau): osteophytes there, diffuse or extensive high-grade cartilage loss there (grade
+    III-IV, full-thickness, denuded bone), or osteoarthritis (arthrosis, gonarthrosis) stated for
+    this compartment (tri- or bicompartmental osteoarthritis that includes it counts). Absent:
+    chondromalacia or chondropathy of grade I-II, mild cartilage thinning or surface
+    irregularity, or a focal cartilage lesion, fissure, ulcer or defect of any grade without
+    osteophytes. Bone marrow oedema alone is not osteoarthritis. Uncertain: osteoarthritis named
+    without a compartment.
+  Lateral OA: >-
+    Osteoarthritis of the lateral tibiofemoral compartment (lateral femoral condyle, lateral
+    tibial plateau), by the same rules as Medial OA.
+  PF OA: >-
+    Osteoarthritis of the patellofemoral compartment (patella, trochlea; "retropatellar"), by the
+    same rules as Medial OA. Diffuse chondromalacia patellae grade III-IV is present; grade I-II
+    is absent.
+  Effusion: >-
+    Joint effusion of at least moderate size: a moderate, large, massive or marked effusion, an
+    effusion stated without a size, haemarthrosis or lipohaemarthrosis. Absent: no effusion, or a
+    small, mild, slight, minimal, trace or physiological amount of fluid.
+  Synovitis: >-
+    Inflammation of the joint lining: synovitis, synovial thickening, proliferation or
+    hypertrophy, or enhancing synovium. An effusion alone is not synovitis. Uncertain: oedema of
+    Hoffa's fat pad as the only sign.
+  Baker's: >-
+    Baker's (popliteal) cyst: a fluid collection of the gastrocnemius-semimembranosus bursa, of
+    any size, including a ruptured or leaking one. Parameniscal and ganglion cysts are not
+    Baker's cysts.
+  Contusion: >-
+    Bone contusion or bone bruise: post-traumatic bone marrow oedema, including "kissing"
+    contusions and trabecular microfractures. Uncertain: marrow oedema described as degenerative,
+    subchondral beside cartilage loss, or reactive. Oedema around a stated fracture belongs to the
+    fracture: Contusion is absent unless a contusion elsewhere is stated. Osteochondritis and its
+    sequelae are not a contusion.
+  Fracture: >-
+    Fracture of any bone of the knee: a fracture line, an avulsion fracture (for example Segond),
+    an impaction fracture, an osteochondral fracture, a stress or insufficiency fracture.
+    Uncertain: an osteochondral defect or lesion, or osteochondritis dissecans, without a stated
+    fracture; a healed old fracture. Trabecular microfractures alone are a contusion, not a
+    fracture (absent unless a fracture is also stated).
+# Invented reports with the answer the definitions give; shown to the model as earlier turns.
+# Evidence is copied verbatim from the example report (line breaks aside).
+examples:
+  - language: en
+    report: |-
+      MRI LEFT KNEE. History: fall from a bicycle, pain.
+      The ACL fibres are poorly defined with increased signal; a partial tear cannot be excluded.
+      The MCL shows partial-thickness tearing of its deep fibres. Complex tear of the posterior horn
+      of the lateral meniscus. The medial meniscus shows intrasubstance degeneration without a tear.
+      Small joint effusion. Bone marrow oedema of the lateral tibial plateau consistent with
+      contusion. No fracture.
+    answer:
+      ACL: [uncertain, a partial tear cannot be excluded]
+      MCL: [present, partial-thickness tearing of its deep fibres]
+      Medial Meniscus: [absent, intrasubstance degeneration without a tear]
+      Lateral Meniscus: [present, Complex tear of the posterior horn]
+      Medial OA: [not mentioned, ""]
+      Lateral OA: [not mentioned, ""]
+      PF OA: [not mentioned, ""]
+      Effusion: [absent, Small joint effusion]
+      Synovitis: [not mentioned, ""]
+      Baker's: [not mentioned, ""]
+      Contusion: [present, Bone marrow oedema of the lateral tibial plateau consistent with contusion]
+      Fracture: [absent, No fracture]
+  - language: es
+    report: |-
+      RM de rodilla derecha. Ligamentos cruzados íntegros. Ligamentos colaterales sin alteraciones.
+      Rotura horizontal del cuerno posterior del menisco interno que alcanza la superficie articular
+      inferior. Menisco externo normal. Condropatía grado IV en el compartimento femorotibial interno
+      con osteofitos marginales. Condromalacia rotuliana grado I. Derrame articular leve con
+      engrosamiento sinovial. Quiste de Baker de 3 cm. No se observan contusiones óseas ni fracturas.
+    answer:
+      ACL: [absent, Ligamentos cruzados íntegros]
+      MCL: [absent, Ligamentos colaterales sin alteraciones]
+      Medial Meniscus: [present, Rotura horizontal del cuerno posterior del menisco interno]
+      Lateral Meniscus: [absent, Menisco externo normal]
+      Medial OA: [present, Condropatía grado IV en el compartimento femorotibial interno]
+      Lateral OA: [not mentioned, ""]
+      PF OA: [absent, Condromalacia rotuliana grado I]
+      Effusion: [absent, Derrame articular leve]
+      Synovitis: [present, engrosamiento sinovial]
+      Baker's: [present, Quiste de Baker de 3 cm]
+      Contusion: [absent, No se observan contusiones óseas]
+      Fracture: [absent, ni fracturas]
+  - language: de
+    report: |-
+      MRT Kniegelenk links. Zustand nach VKB-Ersatzplastik, Transplantat durchgehend abgrenzbar.
+      Innenband und Außenband intakt. Menisken ohne Rissnachweis. Höhergradige Knorpelschäden
+      lateral femorotibial und retropatellar mit osteophytären Anbauten. Kein Gelenkerguss. Keine
+      Bakerzyste. Knochenmarködem im medialen Tibiakopf im Sinne einer Kontusion; eine Fraktur ist
+      nicht sicher auszuschließen.
+    answer:
+      ACL: [uncertain, "Zustand nach VKB-Ersatzplastik, Transplantat durchgehend abgrenzbar"]
+      MCL: [absent, Innenband und Außenband intakt]
+      Medial Meniscus: [absent, Menisken ohne Rissnachweis]
+      Lateral Meniscus: [absent, Menisken ohne Rissnachweis]
+      Medial OA: [not mentioned, ""]
+      Lateral OA: [present, Höhergradige Knorpelschäden lateral femorotibial]
+      PF OA: [present, retropatellar mit osteophytären Anbauten]
+      Effusion: [absent, Kein Gelenkerguss]
+      Synovitis: [not mentioned, ""]
+      Baker's: [absent, Keine Bakerzyste]
+      Contusion: [present, Knochenmarködem im medialen Tibiakopf im Sinne einer Kontusion]
+      Fracture: [uncertain, eine Fraktur ist nicht sicher auszuschließen]

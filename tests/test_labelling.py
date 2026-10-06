@@ -11,6 +11,7 @@ import pytest
 from rsna.data.tables import FINDINGS
 from rsna.preprocess.labelling import (
     AnswerError,
+    answer_schema,
     build_conversation,
     load_definitions,
     parse_answer,
@@ -295,3 +296,21 @@ def test_definitions_without_examples_are_refused(tmp_path):
 
     with pytest.raises(ValueError, match="examples"):
         load_definitions(path)
+
+
+@pytest.mark.parametrize(
+    ("status", "evidence", "valid"),
+    [
+        ("absent", "No fracture", True),
+        ("absent", "", False),
+        ("present", "", False),
+        ("not mentioned", "", True),
+        ("not mentioned", "No fracture", False),
+    ],
+)
+def test_answer_schema_ties_evidence_to_the_status(status, evidence, valid):
+    jsonschema = pytest.importorskip("jsonschema")
+    answer = {finding: {"status": "not mentioned", "evidence": ""} for finding in FINDINGS}
+    answer["Fracture"] = {"status": status, "evidence": evidence}
+
+    assert jsonschema.Draft202012Validator(answer_schema()).is_valid(answer) == valid

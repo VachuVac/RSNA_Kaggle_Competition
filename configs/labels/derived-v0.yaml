@@ -1,14 +1,15 @@
 # Derived Labels v0 (milestone 6): labeller config read by rsna.preprocess.report_status.
 # The file stem names the Derived Label version and the Training Target version it is written as.
-# `???` values are chosen by ticket 05 (model choice on the dev split) before the full pass.
+# Frozen by milestone 6 ticket 05 from the dev split; the model choice, definitions iterations
+# and weight-0 evidence are recorded in docs/experiments/007-derived-labels-v0.md (ticket 06).
 model:
-  id: ???        # Hugging Face id of the open-weights model, fetched once into weights/
-  revision: ???  # commit hash of that model repo
-  sha256: ???    # hash of the fetched weights (spec story 12)
-definitions: v0  # Finding definitions version; it fixes the prompt, so a prompt change is a new one
+  id: openai/gpt-oss-20b  # fetched once into weights/ by scripts/fetch_llm.py
+  revision: 6cee5e81ee83917806bbde320786a8fb61efebee  # commit of that model repo
+  sha256: 4fa4917e76b558f5847c7ae9f69dcbedcec7d7d241390a4ac2590b053ae7e696  # weights record hash
+definitions: v2  # Finding definitions version; it fixes the prompt, so a prompt change is a new one
 decoding:
   temperature: 0.0  # greedy (spec story 13)
-  max_tokens: 1024
+  max_tokens: 4096  # gpt-oss reasons (low effort) before the JSON; 2048 cut off ~1 in 30
   max_attempts: 3   # a Study with no valid answer after these is uncertain on every Finding
 # Report Status -> (value, weight) of the Training Target, each 0 or 1 (spec story 9).
 mapping:
@@ -16,5 +17,7 @@ mapping:
   absent: {value: 0, weight: 1}
   not mentioned: {value: 0, weight: 1}
   uncertain: {value: 0, weight: 0}
-# Findings given weight 0 on every Report-only Study (those failing on the dev split).
-weight_zero: []
+# Findings given weight 0 on every Report-only Study (those failing on the dev split). Synovitis:
+# half its annotated positives are not mentioned in the Report (`not mentioned` -> 0 does not
+# hold), and stated synovitis is often annotated 0.
+weight_zero: [Synovitis]

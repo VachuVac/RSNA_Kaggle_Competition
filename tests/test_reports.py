@@ -9,6 +9,7 @@ from rsna.preprocess.reports import (
     LOCKED,
     agreement,
     detect_language,
+    disagreements,
     read_ledger,
     score_locked,
     split_labelled,
@@ -184,6 +185,20 @@ def test_agreement_refuses_a_repeated_study():
     derived, table, studies = agreement_inputs()
     with pytest.raises(ValueError, match="more than once"):
         agreement(derived, table, [*studies, studies[0]])
+
+
+def test_disagreements_list_misses_false_alarms_and_excluded_studies():
+    derived, table, studies = agreement_inputs()
+
+    found = disagreements(derived, table, studies)
+
+    assert found[["StudyInstanceUID", "Finding", "annotation"]].to_numpy().tolist() == [
+        ["1.3.3", "ACL", 1.0],
+        ["1.3.8", "ACL", 0.0],
+        ["1.3.9", "ACL", 0.0],
+    ]
+    assert found["derived"].tolist()[:2] == [0.0, 1.0]
+    assert np.isnan(found["derived"].iloc[2])
 
 
 def exact_derived_labels(table: pd.DataFrame) -> pd.DataFrame:

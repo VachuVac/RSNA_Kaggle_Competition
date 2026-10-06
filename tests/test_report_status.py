@@ -11,6 +11,8 @@ from rsna.preprocess.report_status import (
     STATUS_COLUMNS,
     LabellerConfig,
     load_labeller_config,
+    mapped_statuses,
+    status_changes,
     statuses_to_targets,
     validate_statuses,
 )
@@ -319,3 +321,59 @@ def test_mapped_targets_write_as_the_config_version(tmp_path, statuses, studies,
     path = write_targets(statuses_to_targets(statuses, studies, config), tmp_path, config.version, studies)
 
     assert path.name == "derived-v9.parquet"
+
+
+# Mapped statuses (the Derived Labels compared with the annotations)
+
+
+def test_mapped_statuses_apply_the_mapping_to_labelled_studies_too(studies, config):
+    labelled_statuses = pd.DataFrame(
+        [status_row("1.1", {"ACL": "present", "MCL": "uncertain"}, default="absent")]
+    )
+
+    mapped = mapped_statuses(labelled_statuses, config).set_index("StudyInstanceUID")
+
+    assert mapped.loc["1.1", ["ACL", "MCL", "PF OA"]].tolist() == [1.0, 0.0, 0.0]
+    assert mapped.loc["1.1", ["ACL weight", "MCL weight", "PF OA weight"]].tolist() == [1.0, 0.0, 1.0]
+
+
+def test_mapped_statuses_ignore_weight_zero(statuses, config):
+    mapped = mapped_statuses(statuses, config).set_index("StudyInstanceUID")
+
+    assert mapped.loc["2.1", ["Synovitis", "Synovitis weight"]].tolist() == [1.0, 1.0]
+
+
+def test_mapped_statuses_have_one_row_per_status_row(statuses, config):
+    mapped = mapped_statuses(statuses, config)
+
+    assert mapped["StudyInstanceUID"].tolist() == ["2.1", "2.2", "2.3"]
+    assert list(mapped.columns) == ["StudyInstanceUID", *FINDINGS, *WEIGHT_COLUMNS]
+
+
+# Rerun determinism
+
+
+def test_status_changes_are_the_share_of_changed_cells_per_finding(statuses):
+    rerun = statuses.copy()
+    rerun.loc[rerun["StudyInstanceUID"] == "2.1", "ACL status"] = "uncertain"
+    rerun.loc[rerun["StudyInstanceUID"] == "2.2", "ACL status"] = "present"
+    rerun.loc[rerun["StudyInstanceUID"] == "2.2", "MCL status"] = "present"
+
+    changes = status_changes(statuses, rerun)
+
+    assert changes["ACL"] == pytest.approx(2 / 3)
+    assert changes["MCL"] == pytest.approx(1 / 3)
+    assert changes["Fracture"] == 0.0
+    assert list(changes.index) == list(FINDINGS)
+
+
+def test_status_changes_compare_only_studies_in_both_tables(statuses):
+    rerun = statuses[statuses["StudyInstanceUID"] != "2.1"].iloc[::-1].copy()
+    rerun.loc[rerun["StudyInstanceUID"] == "2.2", "ACL status"] = "uncertain"
+
+    assert status_changes(statuses, rerun)["ACL"] == pytest.approx(1 / 2)
+
+
+def test_status_changes_without_common_studies_are_refused(statuses):
+    with pytest.raises(ValueError, match="no Study in common"):
+        status_changes(statuses.iloc[:1], statuses.iloc[1:])

@@ -30,6 +30,7 @@ from rsna.train.run import (
     RunRefusedError,
     batch_plan,
     experiment_report,
+    external_check,
     run_experiment,
 )
 
@@ -37,6 +38,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "train.py"
 VERSION = "s256-mmpad-p005-995"
 STUDIES = [f"s{i}" for i in range(10)]
 ORIENTATION = {"Sagittal": [0, 1, 0, 0, 0, -1], "Coronal": [1, 0, 0, 0, 0, -1]}  # ImageOrientationPatient
+STUDY = "StudyInstanceUID"
 UNWEIGHTED = "s9"  # Report-only, so every weight is 0; its Cache arrays are absent
 EXPERIMENT = f"""
 paths_profile: synthetic
@@ -266,6 +268,11 @@ def test_held_out_labelled_studies_are_neither_trained_nor_validated_on(held_out
 
     assert len(oof) > 0
     assert not set(oof["StudyInstanceUID"]) & set(HELD_OUT_LABELLED)
+
+
+def test_a_unit_that_holds_the_labelled_studies_out_finishes(held_out):
+    run_dir, _ = held_out
+
     for fold in (0, 1):
         log = json.loads((run_dir / f"fold{fold}-seed0" / "history.json").read_text(encoding="utf8"))
         assert log[-1]["ended"] == "finished"
@@ -283,36 +290,50 @@ def test_each_unit_predicts_the_held_out_labelled_studies_with_its_best_epoch(he
     pd.testing.assert_frame_equal(external, expected)
 
 
-def test_the_external_check_scores_the_mean_of_every_units_predictions_against_the_annotations(held_out):
-    run_dir, report = held_out
-    study_table = pd.read_csv(run_dir.parent / "cache" / "tables" / "train.csv").set_index("StudyInstanceUID")
-
-    mean = (
-        pd.concat(pd.read_parquet(run_dir / f"fold{f}-seed0" / "external.parquet") for f in (0, 1))
-        .groupby("StudyInstanceUID")[list(FINDINGS)]
-        .mean()
+def test_the_external_check_scores_the_mean_over_units_against_the_annotations():
+    annotations = pd.DataFrame(
+        {finding: [1.0, 0.0, 1.0, 0.0] for finding in FINDINGS},
+        index=pd.Index(list("abcd"), name="StudyInstanceUID"),
     )
-    annotations = study_table.loc[mean.index, list(FINDINGS)].to_numpy()
-    expected = macro_auc(annotations, np.ones_like(annotations), mean.to_numpy())
+
+    def unit(probs):
+        return pd.DataFrame({"StudyInstanceUID": list(probs)} | {f: list(probs.values()) for f in FINDINGS})
+
+    first = unit({"a": 0.9, "b": 0.2, "c": 0.1, "x": 0.5})  # x is not Labelled
+    second = unit({"a": 0.7, "b": 0.4, "c": 0.3, "d": 0.1})
+
+    check = external_check([first, second], annotations, held_out=True)
+
+    # means a 0.8, b 0.3, c 0.2, d 0.1; positives a, c: 3 of 4 pairs ranked right
+    assert check.result.macro == pytest.approx(0.75)
+    assert check.studies == 4 and check.units == 2 and check.held_out
+
+
+def test_an_external_check_with_no_labelled_study_is_none():
+    annotations = pd.DataFrame(
+        {finding: [1.0] for finding in FINDINGS}, index=pd.Index(["a"], name="StudyInstanceUID")
+    )
+    report_only = pd.DataFrame({"StudyInstanceUID": ["x"]} | {finding: [0.5] for finding in FINDINGS})
+
+    assert external_check([report_only], annotations, held_out=True) is None
+
+
+def test_the_report_of_a_held_out_run_holds_the_external_check_of_its_units(held_out):
+    run_dir, report = held_out
 
     assert report["external"]["held_out"] is True
     assert report["external"]["studies"] == len(HELD_OUT_LABELLED)
     assert report["external"]["units"] == 2
-    assert report["external"]["macro_auc"] == pytest.approx(expected.macro)
     assert "External check" in (run_dir / "report.md").read_text(encoding="utf8")
 
 
 def test_without_hold_out_the_external_check_scores_the_labelled_studies_oof(finished):
     run_dir, report = finished
-    study_table = pd.read_csv(run_dir.parent / "cache" / "tables" / "train.csv").set_index("StudyInstanceUID")
 
-    oof = pd.read_parquet(run_dir / "fold0-seed0" / "oof.parquet").set_index("StudyInstanceUID")
-    annotations = study_table.loc[oof.index, list(FINDINGS)].to_numpy()
-    expected = macro_auc(annotations, np.ones_like(annotations), oof[list(FINDINGS)].to_numpy())
+    oof = pd.read_parquet(run_dir / "fold0-seed0" / "oof.parquet")
 
     assert report["external"]["held_out"] is False
-    assert report["external"]["studies"] == len(oof)
-    assert report["external"]["macro_auc"] == _json_or_none(expected.macro)
+    assert report["external"]["studies"] == len(oof)  # every validation Study of fold 0 is Labelled
     assert not (run_dir / "fold0-seed0" / "external.parquet").exists()
 
 

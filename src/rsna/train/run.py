@@ -87,6 +87,7 @@ BEST_FILE = "best.pt"
 HISTORY_FILE = "history.json"
 OOF_FILE = "oof.parquet"
 EXTERNAL_FILE = "external.parquet"
+EXTERNAL_PREFIX = "external-"  # predictions/external-epoch-NNN.parquet
 PREDICTIONS_DIR = "predictions"
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
@@ -433,8 +434,8 @@ def _seed_spread(scores: dict[tuple[int, int], AucResult]) -> list[dict]:
     for fold in sorted({fold for fold, _ in scores}):
         by_seed = {
             seed: result.macro
-            for (f, seed), result in sorted(scores.items())
-            if f == fold and not math.isnan(result.macro)
+            for (unit_fold, seed), result in sorted(scores.items())
+            if unit_fold == fold and not math.isnan(result.macro)
         }
         if len(by_seed) < 2:
             continue
@@ -464,21 +465,30 @@ def _external_report(external: ExternalCheck) -> dict:
     }
 
 
-def _external_check(job: _Job, inputs: _Inputs) -> ExternalCheck | None:
-    # None when no unit predicted a Labelled Study (e.g. a smoke run limited to Report-only ones).
-    held_out = job.cfg["data"]["hold_out_labelled"]
-    directories = [unit_dir(job.run_dir, *unit) for unit in units(job.cfg)]
-    if held_out:
-        frames = [pd.read_parquet(directory / EXTERNAL_FILE) for directory in directories]
-    else:
-        frames = [pd.read_parquet(directory / OOF_FILE) for directory in directories]
-        frames = [frame[frame["StudyInstanceUID"].isin(inputs.annotations.index)] for frame in frames]
-    probs = pd.concat(frames).groupby("StudyInstanceUID")[list(FINDINGS)].mean()
+def external_check(
+    predictions: list[pd.DataFrame], annotations: pd.DataFrame, *, held_out: bool
+) -> ExternalCheck | None:
+    """Score the mean over units of the Labelled Studies' probabilities against their annotations.
+
+    `predictions` holds one table per run unit (`StudyInstanceUID` and a column per Finding);
+    rows of Studies outside `annotations` (the 12 annotated 0/1 values, indexed by Study) are
+    ignored. `held_out` is recorded in the result. Returns `None` when no unit predicted a
+    Labelled Study (e.g. a smoke run limited to Report-only ones).
+    """
+    rows = [table[table["StudyInstanceUID"].isin(annotations.index)] for table in predictions]
+    probs = pd.concat(rows).groupby("StudyInstanceUID")[list(FINDINGS)].mean()
     if probs.empty:
         return None
-    annotations = inputs.annotations.loc[probs.index].to_numpy()
-    result = macro_auc(annotations, np.ones_like(annotations), probs.to_numpy())
-    return ExternalCheck(result, held_out, studies=len(probs), units=len(frames))
+    values = annotations.loc[probs.index, list(FINDINGS)].to_numpy()
+    result = macro_auc(values, np.ones_like(values), probs.to_numpy())
+    return ExternalCheck(result, held_out, studies=len(probs), units=len(predictions))
+
+
+def _external_check(job: _Job, inputs: _Inputs) -> ExternalCheck | None:
+    held_out = job.cfg["data"]["hold_out_labelled"]
+    name = EXTERNAL_FILE if held_out else OOF_FILE
+    predictions = [pd.read_parquet(unit_dir(job.run_dir, *unit) / name) for unit in units(job.cfg)]
+    return external_check(predictions, inputs.annotations, held_out=held_out)
 
 
 def _check_resumable(cfg: dict, run_dir: Path, unit_dirs: list[Path], overrides: dict) -> None:
@@ -612,7 +622,7 @@ def _train_unit(
                 _write_atomically(_predictions_file(unit_dir, epoch), _write_parquet, table)
                 if external_ds is not None:
                     _write_atomically(
-                        _predictions_file(unit_dir, epoch, "external-"), _write_parquet, external
+                        _predictions_file(unit_dir, epoch, EXTERNAL_PREFIX), _write_parquet, external
                     )
                 if final:  # before the checkpoint that records the unit as finished
                     _write_atomically(unit_dir / OOF_FILE, _write_parquet, table)
@@ -631,7 +641,7 @@ def _train_unit(
                 log.info("%s: stopped (%s) after epoch %d, saved", where, stop.reason, epoch)
                 return None
         if external_ds is not None and rank.writer:  # before the history records the unit as finished
-            best = _predictions_file(unit_dir, unit.best_epoch, "external-")
+            best = _predictions_file(unit_dir, unit.best_epoch, EXTERNAL_PREFIX)
             _write_atomically(unit_dir / EXTERNAL_FILE, _write_parquet, pd.read_parquet(best))
     except BaseException:
         unit.end("crashed")
@@ -1139,9 +1149,10 @@ def _render(report: dict) -> str:
     if report["seed_spread"]:
         lines += ["", "| fold | seeds | macro AUC mean | std | min | max |", "|---|---|---|---|---|---|"]
         lines += [
-            f"| {s['fold']} | {', '.join(map(str, s['seeds']))} | {number(s['macro_auc_mean'])} | "
-            f"{number(s['macro_auc_std'])} | {number(s['macro_auc_min'])} | {number(s['macro_auc_max'])} |"
-            for s in report["seed_spread"]
+            f"| {fold['fold']} | {', '.join(map(str, fold['seeds']))} | {number(fold['macro_auc_mean'])} | "
+            f"{number(fold['macro_auc_std'])} | {number(fold['macro_auc_min'])} | "
+            f"{number(fold['macro_auc_max'])} |"
+            for fold in report["seed_spread"]
         ]
     external = report["external"]
     if external is not None:

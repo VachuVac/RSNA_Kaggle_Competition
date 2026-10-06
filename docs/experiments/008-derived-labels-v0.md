@@ -180,8 +180,11 @@ choices, though: definitions v1/v2 encode thresholds read off the dev split's an
 ## Conclusion
 
 Ship `derived-v0` as the Training Target version for milestone 5 ticket 15 (4 407 rows: 58
-`annotation`, 4 349 `derived:derived-v0`). Hold the Labelled Studies out of training. For v1,
-milestone 6 ticket 07 should work on the dev split only and try:
+`annotation`, 4 349 `derived:derived-v0`). Hold the Labelled Studies out of training. After this note, the 0.6 κ bar was dropped as a
+gate (developer, 2026-10-06), since the competition scores AUC and never sees κ. Milestone 6
+ticket 07 (v1) waits for the baseline. It changes only the Findings whose external-check AUC and
+v0 labels are both weak, works on the dev split only, and is done when a training run on v1 beats
+v0. Candidates from this note:
 
 1. a Fracture definition that covers the borderline lesions;
 2. per-Finding `not mentioned` → weight 0 for PF OA (needs a config schema change);

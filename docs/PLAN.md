@@ -37,7 +37,7 @@ Done:
 - **Derived Labels v0** (milestone 6 ticket 06, 2026-10-06, note 008): the full pass read all 4 407 Reports in 2 h 41 min (0.46 Reports/s, GPU 3), with 32 failures (0.73 %, none Labelled; weight 0 everywhere). `scripts/write_derived_targets.py` wrote the Training Target version **`derived-v0`** (`cache/targets/derived-v0.parquet`: 58 `annotation`, 4 349 `derived:derived-v0`, Synovitis weight 0) and scored the locked split once. **It misses the bar**: locked macro κ 0.581 over the 11 weighted Findings (dev 0.605; 0.586 / 0.580 over 12). Per spec, v0 ships for the baseline unchanged. Per-Finding κ swings by up to ±0.5 between the 29-Study splits; weak on both are PF OA, Contusion and Effusion, and Fracture is under-positive on the locked split (Report-only prevalence 4 % vs 31 % Labelled). **Milestone 6 v0 is done; milestone 5 ticket 15 is unblocked** (configs set `data.targets: derived-v0`; the switch that holds the Labelled Studies out still has to be wired into `rsna.train`). v1 is milestone 6 ticket 07, alongside training on GPU 3.
 
 Not done:
-- Derived Labels v1 (milestone 6 ticket 07): v0 missed the 0.6 locked bar.
+- Derived Labels v1 (milestone 6 ticket 07): only for Findings where the baseline's external-check AUC and the v0 labels are both weak (note 008 candidates: Fracture, PF OA, Effusion, Contusion, Synovitis). The 0.6 κ bar no longer gates anything (decided 2026-10-06).
 
 ## Next steps (2026-10-02)
 
@@ -71,6 +71,6 @@ Working mode from now on: the **Container Agent** is the default agent (training
 ## Open questions
 
 - Answered 2026-09-17: 4 407 Studies, 58 Labelled. The Derived Label path is the model's training signal, not an extension.
-- Answered 2026-10-05 (milestone 6 grilling): Derived Labels come from a local open-weights LLM reading each Report in its own language against written Finding definitions, returning a Report Status per Finding; no Report leaves the machine (rules §4.a.2). The 58 are split 29/29 into a dev split (iterate freely) and a locked split (scored once per version); v0 bar is macro κ ≥ 0.6 on the locked split.
+- Answered 2026-10-05 (milestone 6 grilling): Derived Labels come from a local open-weights LLM reading each Report in its own language against written Finding definitions, returning a Report Status per Finding; no Report leaves the machine (rules §4.a.2). The 58 are split 29/29 into a dev split (iterate freely) and a locked split (scored once per version); v0 bar is macro κ ≥ 0.6 on the locked split. Revised 2026-10-06: v0 missed it (0.581) and shipped anyway; the bar no longer gates anything. A label version is judged by the training run it feeds (external-check AUC per Finding).
 - What does a 9 h offline notebook budget allow for ~1300 Studies × several Series? Sets the inference cost ceiling per Study.
 - Which Series (plane × contrast) carry which Findings? Drives Series selection and per-Finding heads.

@@ -79,7 +79,7 @@ Other directories: `notebooks/` is for exploration and plots; the second time a 
 
 - Coding conventions live in `.claude/rules/` and load when matching files are opened: `python.md` (style, comments, typing), `tests.md`, `configs.md` (experiment identity, config-only knobs), `torch.md` (seeding, layout, checkpoints), plus `inference.md` and `preprocess.md` (environment constraints). Each rule lives in exactly one file.
 - Commit small and often; the deadline is close and experiments must be reproducible from a commit + config.
-- Prefer CV score over public LB; prevalence differs across train / public / private (see `docs/competition/README.md`).
+- Public LB chooses between finished candidates; 5-fold CV against the noise floor (training changes) or the external check (label changes) decides what is worth submitting. CV is scored against Derived Labels, the LB against annotations (ADR-0011).
 - Procedures that span several tools live in `.claude/skills/`; single-script usage lives in that script's `--help`. Validate any submission file with the `validate-submission` skill.
 
 ## Agent skills

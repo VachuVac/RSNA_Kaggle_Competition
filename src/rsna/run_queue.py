@@ -2,32 +2,33 @@
 
 A queue file (`configs/queue/<name>.yaml`) lists jobs, each a `train:` experiment config
 (`scripts/train.py`) or a `label:` labeller config (`scripts/derive_labels.py`) with optional extra
-`args`. The queue runs on the host, in the Prep Env, because the two kinds live in different
-images (ADR-0006): every job is one `docker compose run` of the `train` or `label` service. Every
-job uses GPUs 1–3 only (training `--gpus 1,2,3`, labelling GPU 3, the `label` service's default),
-leaving GPU 0 to other users, and jobs take turns. A training job first refills the RAM Cache,
-which every new container starts without (ADR-0010).
-
-Restart recovery comes from the jobs themselves: training resumes at its saved step and labelling
-per batch when the same command reruns. The queue only records which jobs finished, in a state
-file, and on the next run skips them and starts the first unfinished one. A job that stops
-(training's `STOP` file, `docker stop`, Ctrl-C) or fails stops the queue; nothing restarts on its
-own (ADR-0012).
+`args`. The queue runs on the host, in the Prep Env, and each job is one `docker compose run` of
+the `train` or `label` service on GPUs 1–3 (training `--gpus 1,2,3` after refilling the RAM Cache,
+labelling on the `label` service's GPU 3), one job at a time. Recovery comes from the jobs: training
+resumes at its saved step and labelling per batch when rerun, so the queue only records finished
+jobs in a state file and starts at the first unfinished one. Both job scripts exit `EXIT_STOPPED`
+when stopped before finishing (`STOP` file, `docker stop`, Ctrl-C); a stop or a failure stops the
+queue, and nothing restarts on its own (ADR-0012).
 """
 
 import json
 import logging
 import shlex
+import signal
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 
-# Exit code of `scripts/train.py` when it stopped cleanly before finishing: resumable, not done.
+# Exit code of a job script (`train.py`, `derive_labels.py`) that stopped before finishing:
+# resumable, not done. Defined here, not in `rsna.train`, because the Prep Env cannot import torch.
 EXIT_STOPPED = 3
+# `docker run`'s own exit code when Docker could not start the container.
+EXIT_DOCKER_REFUSED = 125
 
 KINDS = ("train", "label")
 QUEUE_GPUS = "1,2,3"
@@ -56,6 +57,14 @@ class Job:
         """The repo-relative log the job's own script writes."""
         stem = Path(self.config).stem
         return f"logs/{stem}.log" if self.kind == "train" else f"logs/derive-labels-{stem}.log"
+
+
+class JobInterrupted(KeyboardInterrupt):
+    """Ctrl-C reached the queue while a job ran; `exit_code` is how the job then ended."""
+
+    def __init__(self, exit_code: int) -> None:
+        super().__init__(exit_code)
+        self.exit_code = exit_code
 
 
 @dataclass(frozen=True)
@@ -112,8 +121,12 @@ def job_command(job: Job) -> list[str]:
         train = shlex.join(
             ["python", "scripts/train.py", "--config", job.config, "--gpus", QUEUE_GPUS, *job.args]
         )
-        # `exec`, so `docker stop` and Ctrl-C reach train.py, which saves a checkpoint, not bash.
-        script = f"python scripts/copy_cache_to_ram.py && exec {train}"
+        # tini signals only bash: during the refill, the trap turns a signal into a stop (the refill
+        # is idempotent); `exec` then hands signals to train.py, which saves a checkpoint.
+        script = (
+            f"trap 'exit {EXIT_STOPPED}' INT TERM; python scripts/copy_cache_to_ram.py & wait $! || exit $?; "
+            f"exec {train}"
+        )
         # PCI bus order, so GPU indices are nvidia-smi's on the host (as in the label service).
         return [
             *prefix,
@@ -136,14 +149,27 @@ def launch_job(job: Job, repo: Path) -> int:
     """Run `job` to its end and return its exit code.
 
     On Ctrl-C (which the console also delivers to Docker, and Docker to the job) it waits for the
-    job to save and exit, then raises `KeyboardInterrupt`; a second Ctrl-C stops waiting.
+    job to save and exit, then raises `JobInterrupted` with its exit code; a second Ctrl-C stops
+    waiting and raises `KeyboardInterrupt`.
     """
     process = subprocess.Popen(job_command(job), cwd=repo)
     try:
         return process.wait()
     except KeyboardInterrupt:
-        process.wait()
-        raise
+        raise JobInterrupted(process.wait()) from None
+
+
+@contextmanager
+def sigterm_as_ctrl_c() -> Iterator[None]:
+    """Inside the block, SIGTERM (`docker stop`) raises `KeyboardInterrupt` like Ctrl-C does.
+
+    For job scripts that stop on `KeyboardInterrupt` and exit `EXIT_STOPPED`. Main thread only.
+    """
+    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def run_queue(
@@ -153,8 +179,9 @@ def run_queue(
 
     `launch(job)` returns the job's exit code: 0 records it as finished and moves on,
     `EXIT_STOPPED` stops the queue, any other code fails it. A `KeyboardInterrupt` from `launch`
-    stops the queue. Start, skip and end of each job are logged to `log`; `state_file` (JSON) is
-    rewritten after every finished job.
+    stops the queue, after recording the job as finished if it is a `JobInterrupted` with code 0.
+    Start, skip and end of each job are logged to `log`; `state_file` (JSON) is rewritten after
+    every finished job.
     """
     finished = _read_state(state_file)
     total = len(jobs)
@@ -166,8 +193,13 @@ def run_queue(
         log.info("%s start: %s", name, job.key)
         try:
             code = launch(job)
-        except KeyboardInterrupt:
-            message = f"{name} interrupted (Ctrl-C): {job.key}; rerun the queue to resume it"
+        except KeyboardInterrupt as interrupt:
+            if isinstance(interrupt, JobInterrupted) and interrupt.exit_code == 0:
+                finished[job.key] = datetime.now(UTC).isoformat(timespec="seconds")
+                _write_state(state_file, finished)
+                message = f"{name} finished, then the queue was interrupted (Ctrl-C): {job.key}"
+            else:
+                message = f"{name} interrupted (Ctrl-C): {job.key}; rerun the queue to resume it"
             log.warning(message)
             return QueueResult("stopped", message)
         if code == EXIT_STOPPED:
@@ -175,8 +207,13 @@ def run_queue(
             log.warning(message)
             return QueueResult("stopped", message)
         if code != 0:
+            hint = (
+                f"Docker could not start it; is {CONTAINER_NAME} left over (`docker ps -a`)?"
+                if code == EXIT_DOCKER_REFUSED
+                else f"see {job.log_file}."
+            )
             message = (
-                f"{name} failed with exit code {code}: {job.key}; see {job.log_file}. "
+                f"{name} failed with exit code {code}: {job.key}; {hint} "
                 "The queue stopped; fix the cause and rerun it"
             )
             log.error(message)

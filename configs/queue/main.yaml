@@ -1,6 +1,7 @@
 # The run queue (scripts/run_queue.py, ADR-0012): planned jobs, in order, on GPUs 1-3.
 # Each job is `train: configs/exp/NNN-slug.yaml` or `label: configs/labels/<version>.yaml`, with
 # optional `args:` passed to scripts/train.py or scripts/derive_labels.py (not --gpus / --device:
-# the queue sets them). Finished jobs are skipped; editing a job's args makes it a new job.
+# the queue sets them). Finished jobs are skipped; editing a job's args makes it a new job, editing
+# its config file does not (a changed config gets a new name).
 # Append jobs here and commit before starting the queue.
 jobs: []

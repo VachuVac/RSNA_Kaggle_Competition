@@ -25,11 +25,11 @@ Done when the console shows `job N of M start:` for the job that was interrupted
 
 ## Add jobs
 
-Append `- train: configs/exp/NNN-slug.yaml` or `- label: configs/labels/<version>.yaml` (optional `args: [...]`, never `--gpus`/`--device`) to the queue file and commit. Smoke-test a new training config first (`.claude/rules/configs.md`). Changing a finished job's `args` makes it a new job.
+Append `- train: configs/exp/NNN-slug.yaml` or `- label: configs/labels/<version>.yaml` (optional `args: [...]`, never `--gpus`/`--device`) to the queue file and commit. Smoke-test a new training config first (`.claude/rules/configs.md`). Changing a finished job's `args` makes it a new job; changing its config file's contents does not, so give a changed config a new name.
 
 ## Stop, then read what happened
 
-- Stop the current job and the queue: `touch checkpoints/<experiment id>/STOP` (training), `docker stop rsna-queue-job`, or Ctrl-C in the queue's console. The job saves and exits; the queue exits 3. Rerun the command to continue.
+- Stop the current job and the queue: `touch checkpoints/<experiment id>/STOP` (training), `docker stop rsna-queue-job`, or Ctrl-C in the queue's console. The job saves and exits 3 (labelling loses only the batch in flight); the queue exits 3. Rerun the command to continue. Use `docker stop`, not `docker restart`, on the job container (ADR-0012).
 - `logs/queue-<name>.log`: each job's start, skip, finish, stop or failure with exit code and the job's own log (`logs/<experiment id>.log` or `logs/derive-labels-<version>.log`).
 - `logs/queue-<name>.state.json`: the finished jobs. Remove a job's entry to run it again.
-- A failed job stops the queue (exit 1). Read its log, fix the cause, rerun. A refused config change (training exit 1) means the queue file points at an edited config of a started run: give the change a new experiment id.
+- A failed job stops the queue (exit 1). Read its log, fix the cause, rerun. Exit code 125 means Docker refused to start the job, usually a leftover `rsna-queue-job` (`docker ps -a`; `docker stop` it if a job still runs there unattended). A refused config change (training exit 1) means the queue file points at an edited config of a started run: give the change a new experiment id.

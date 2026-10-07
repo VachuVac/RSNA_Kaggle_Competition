@@ -1,6 +1,7 @@
 r"""Run the queue: the one command that resumes planned runs after a stop, crash or reboot.
 
-Run on the host (Windows), in the Prep Env, from the repo root, with Docker Desktop running:
+Run on the host (Windows), in the Prep Env, with Docker Desktop running (the repo is the
+`windows` profile's `repo` in `configs/paths.yaml`; a relative `--queue` is resolved against it):
 
     conda activate D:\Vachuskuv_pruser\envs\rsna-prep
     python scripts/run_queue.py                                # configs/queue/main.yaml
@@ -23,6 +24,7 @@ import logging
 import sys
 from pathlib import Path
 
+from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.run_queue import EXIT_STOPPED, launch_job, load_queue, run_queue
 
 DEFAULT_QUEUE = Path("configs/queue/main.yaml")
@@ -35,23 +37,24 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--queue", type=Path, default=DEFAULT_QUEUE, help=f"default: {DEFAULT_QUEUE}")
-    parser.add_argument(
-        "--repo", type=Path, default=Path.cwd(), help="repo root (default: the current directory)"
-    )
+    parser.add_argument("--profile", default=None, help="paths profile (default: $RSNA_ENV or windows)")
+    parser.add_argument("--paths", type=Path, default=DEFAULT_PATHS_YAML, help="paths YAML (tests only)")
     args = parser.parse_args(argv)
 
+    repo = load_paths(args.profile, args.paths).repo
+    queue = args.queue if args.queue.is_absolute() else repo / args.queue
     try:
-        jobs = load_queue(args.queue, args.repo)
+        jobs = load_queue(queue, repo)
     except (FileNotFoundError, TypeError, ValueError) as error:
         print(f"{args.queue}: {error}", file=sys.stderr)
         return 2
-    name = args.queue.stem
-    log = _logger(args.repo / "logs" / f"queue-{name}.log")
+    name = queue.stem
+    log = _logger(repo / "logs" / f"queue-{name}.log")
     log.info("run_queue.py %s: %d jobs", args.queue.as_posix(), len(jobs))
     result = run_queue(
         jobs,
-        state_file=args.repo / "logs" / f"queue-{name}.state.json",
-        launch=lambda job: launch_job(job, args.repo),
+        state_file=repo / "logs" / f"queue-{name}.state.json",
+        launch=lambda job: launch_job(job, repo),
         log=log,
     )
     return EXIT_CODES[result.status]

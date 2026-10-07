@@ -95,6 +95,10 @@ _Avoid_: main agent, outer agent
 The Claude Code session running inside the Training Container; drives training and inference. It shares only committed files with the Host Agent.
 _Avoid_: inner agent, docker agent
 
+**Run queue**:
+The committed, ordered list of jobs (`configs/queue/<name>.yaml`), each one training experiment or one labelling pass, that `scripts/run_queue.py` runs one after another on GPUs 1–3 from the host. A job is finished, stopped (resumable) or failed.
+_Avoid_: pipeline, schedule, batch (a batch is Studies per step)
+
 **Kaggle Runtime**:
 The Kaggle notebook image a Submission runs in: offline, fixed library versions. The Training Container matches its torch and CUDA versions.
 _Avoid_: Kaggle environment, Kaggle image (ambiguous with our own image)

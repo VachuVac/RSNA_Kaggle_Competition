@@ -10,7 +10,8 @@ the split of the Labelled Studies, rebuilt from `--split-seed`; `all`: every tra
 the first `--limit`), checks the fetched weights' record against the config's `revision` and
 `sha256`, loads the model in vLLM on the first visible GPU (GPU 3 in the `label` service) and
 labels every selected Study not yet in `<cache>/derived-labels/<version>/` with the prompt of
-`configs/labels/definitions/<definitions>.yaml`. Interrupt it at any time; a rerun resumes.
+`configs/labels/definitions/<definitions>.yaml`. Interrupt it at any time (Ctrl-C or `docker
+stop`; the batch in flight is lost, exit 3); a rerun resumes.
 Throughput, failures and status counts per Finding and language go to
 `<repo>/logs/derive-labels-<version>.log` and to stderr; Report text and evidence never do.
 
@@ -35,6 +36,7 @@ from rsna.preprocess.labelling import (
 from rsna.preprocess.llm import open_llm, read_llm_record
 from rsna.preprocess.report_status import load_labeller_config
 from rsna.preprocess.reports import split_labelled
+from rsna.run_queue import EXIT_STOPPED, sigterm_as_ctrl_c
 
 log = logging.getLogger("derive_labels")
 
@@ -81,25 +83,29 @@ def main(argv: list[str] | None = None) -> int:
     _configure_logging(paths.repo / "logs" / f"derive-labels-{config.version}.log")
     log.info("derive_labels.py %s", " ".join(sys.argv[1:] if argv is None else argv))
     log.info("model %s @ %s, weights hash %s", config.model, record["revision"], record["hash"])
-    engine = open_llm(
-        paths.weights,
-        config.model,
-        max_model_len=args.max_model_len,
-        gpu_memory_utilization=args.gpu_memory_utilization,
-    )
     try:
-        summary = run_labelling(
-            study_table,
-            studies,
-            config=config,
-            engine=engine,
-            definitions=definitions,
-            out_dir=status_dir(paths.cache, config.version),
-            batch_size=args.batch,
-        )
+        with sigterm_as_ctrl_c():
+            engine = open_llm(
+                paths.weights,
+                config.model,
+                max_model_len=args.max_model_len,
+                gpu_memory_utilization=args.gpu_memory_utilization,
+            )
+            summary = run_labelling(
+                study_table,
+                studies,
+                config=config,
+                engine=engine,
+                definitions=definitions,
+                out_dir=status_dir(paths.cache, config.version),
+                batch_size=args.batch,
+            )
     except ValueError as error:
         log.error("%s", error)
         return 1
+    except KeyboardInterrupt:
+        log.warning("stopped; rerun the same command to resume")
+        return EXIT_STOPPED
     print(
         f"{status_dir(paths.cache, config.version)}: {summary.labelled} labelled, {summary.skipped} "
         f"already there, {summary.failures} failures"

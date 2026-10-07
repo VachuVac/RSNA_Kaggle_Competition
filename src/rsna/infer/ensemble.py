@@ -3,7 +3,8 @@
 Loads every run unit of a checkpoints dataset (`rsna.infer.bundle.build_checkpoints_bundle`: the
 `best` model of each fold x seed) and predicts a Study as training evaluates one: the evaluation
 Series choice and the uniform K Slice positions of `rsna.data.dataset`, no augmentation, the
-uint8 -> float step of `rsna.train.inputs`. The folds' probabilities are averaged. On CUDA the
+uint8 -> float step of `rsna.train.inputs`. The folds' probabilities are averaged, then the
+Finding proxies the runs were reported with apply (`rsna.train.proxies`). On CUDA the
 models run under fp16 autocast, since the Kaggle Runtime's T4 emulates bf16 (~50x slower,
 `docs/research/models.md`); on the CPU in fp32. With several devices the models are shared out
 round-robin and each device runs its models in its own thread: the model synchronises with the
@@ -27,6 +28,7 @@ from rsna.infer.bundle import CHECKPOINTS_MARKER
 from rsna.infer.predict import SeriesInput
 from rsna.models.study_model import StudyModel, build_model
 from rsna.train.inputs import to_model_input
+from rsna.train.proxies import apply_proxies
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +44,7 @@ class FoldEnsemble:
 
     Build it with `load`. `cache_version` names the Cache version the models were trained on:
     test Series must go through the transform with that version's parameters (docs/adr/0008).
+    `proxies` (`{Finding: proxy Finding}`) replace a Finding's mean by its proxy's.
     `units` holds the checkpoints marker's entry per unit (`experiment`, `fold`, `seed`,
     `epoch`, `cv_auc`).
     """
@@ -55,8 +58,10 @@ class FoldEnsemble:
         slices_per_series: int,
         max_series: int,
         units: list[dict],
+        proxies: dict[str, str] | None = None,
     ) -> None:
         self.cache_version = cache_version
+        self.proxies = proxies or {}
         self.slices_per_series = slices_per_series
         self.max_series = max_series
         self.units = units
@@ -101,11 +106,13 @@ class FoldEnsemble:
             slices_per_series=marker["data"]["slices_per_series"],
             max_series=marker["data"]["max_series"],
             units=marker["units"],
+            proxies=marker["proxies"],
         )
 
     def __call__(self, study: str, series: list[SeriesInput]) -> list[float]:
-        """The 12 probabilities of `study` (`FINDINGS` order), averaged over the units."""
-        return self.unit_probabilities(series).mean(axis=0, dtype=np.float64).tolist()
+        """The 12 probabilities of `study` (`FINDINGS` order): the units' mean, proxies applied."""
+        mean = self.unit_probabilities(series).mean(axis=0, dtype=np.float64)
+        return apply_proxies(mean, self.proxies).tolist()
 
     def unit_probabilities(self, series: list[SeriesInput]) -> np.ndarray:
         """float32 `(units, 12)`: each unit's probabilities for a Study, in `units` order.

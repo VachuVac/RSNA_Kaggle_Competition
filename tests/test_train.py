@@ -1,6 +1,7 @@
 import json
 import logging
 import math
+import shutil
 import signal
 import subprocess
 import sys
@@ -319,6 +320,21 @@ def test_an_external_check_with_no_labelled_study_is_none():
     assert external_check([report_only], annotations, held_out=True) is None
 
 
+def test_the_external_check_scores_a_proxied_finding_with_its_proxys_probabilities():
+    annotations = pd.DataFrame(
+        {finding: [1.0, 0.0, 1.0, 0.0] for finding in FINDINGS},
+        index=pd.Index(list("abcd"), name="StudyInstanceUID"),
+    )
+    probs = {finding: [0.5] * 4 for finding in FINDINGS} | {"Effusion": [0.9, 0.2, 0.1, 0.05]}
+    unit = pd.DataFrame({"StudyInstanceUID": list("abcd")} | probs)
+
+    check = external_check([unit], annotations, held_out=True, proxies={"Synovitis": "Effusion"})
+
+    # a 0.9, b 0.2, c 0.1, d 0.05; positives a, c: 3 of 4 pairs ranked right
+    assert check.result.per_finding["Synovitis"] == pytest.approx(0.75)
+    assert check.proxies == {"Synovitis": "Effusion"}
+
+
 def test_the_report_of_a_held_out_run_holds_the_external_check_of_its_units(held_out):
     run_dir, report = held_out
 
@@ -394,6 +410,48 @@ def test_a_changed_config_is_refused(finished):
 
     with pytest.raises(RunRefusedError, match="train"):
         run_experiment(cfg, run_dir, load_paths("synthetic", run_dir.parent / "paths.yaml"), CPU)
+
+
+@pytest.fixture(scope="module")
+def re_reported(held_out, tmp_path_factory):
+    # The held-out run copied, then run again with Synovitis proxied by Effusion.
+    run_dir = tmp_path_factory.mktemp("re-reported") / "run"
+    shutil.copytree(held_out[0], run_dir)
+    root = held_out[0].parent
+    cfg = load_config(root / "005-tiny.yaml")
+    cfg["predict"]["proxies"] = {"Synovitis": "Effusion"}
+    written = (run_dir / "fold0-seed0" / "last.pt").stat().st_mtime_ns
+    report = run_experiment(cfg, run_dir, load_paths("synthetic", root / "paths.yaml"), CPU)
+    return SimpleNamespace(run_dir=run_dir, report=report, written=written)
+
+
+def test_a_finished_run_with_changed_proxies_is_not_trained_again(re_reported):
+    assert (re_reported.run_dir / "fold0-seed0" / "last.pt").stat().st_mtime_ns == re_reported.written
+
+
+def test_a_finished_run_with_changed_proxies_is_scored_with_them(re_reported):
+    external = re_reported.report["external"]
+
+    assert external["proxies"] == {"Synovitis": "Effusion"}
+    # The synthetic annotations of Synovitis are those of Effusion flipped.
+    assert external["per_finding"]["Synovitis"] == pytest.approx(1 - external["per_finding"]["Effusion"])
+
+
+def test_a_report_again_rewrites_the_report_files(re_reported):
+    run_dir = re_reported.run_dir
+
+    assert json.loads((run_dir / "report.json").read_text(encoding="utf8")) == re_reported.report
+    assert "Synovitis: predicted with Effusion" in (run_dir / "report.md").read_text(encoding="utf8")
+
+
+def test_a_report_again_stores_the_new_proxies_in_the_run_config(re_reported):
+    stored = yaml.safe_load((re_reported.run_dir / "config.yaml").read_text(encoding="utf8"))
+
+    assert stored["predict"]["proxies"] == {"Synovitis": "Effusion"}
+
+
+def test_a_run_without_proxies_reports_none(held_out):
+    assert held_out[1]["external"]["proxies"] == {}
 
 
 def test_a_smoke_override_on_a_full_unit_is_refused(finished):

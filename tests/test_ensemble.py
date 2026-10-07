@@ -141,6 +141,21 @@ def test_runs_with_the_same_inputs_make_one_ensemble(tmp_path, make_run):
     np.testing.assert_allclose(values, [0.4] * 12, atol=1e-6)
 
 
+def test_a_proxied_finding_gets_its_proxys_probability_and_the_rest_are_unchanged(tmp_path, make_run):
+    make_run(tmp_path / "plain", [0], model=random_model)
+    make_run(tmp_path / "proxied", [0], model=random_model, proxies={"Synovitis": "Effusion"})
+    study = [series_input("1.1", "Sagittal", 1, ramp(5))]
+    plain = load_ensemble(tmp_path / "a", [tmp_path / "plain"])("1", study)
+
+    values = load_ensemble(tmp_path / "b", [tmp_path / "proxied"])("1", study)
+
+    synovitis, effusion = FINDINGS.index("Synovitis"), FINDINGS.index("Effusion")
+    assert plain[synovitis] != pytest.approx(plain[effusion])
+    assert values[synovitis] == pytest.approx(plain[effusion])
+    others = [j for j in range(len(FINDINGS)) if j != synovitis]
+    np.testing.assert_allclose(np.array(values)[others], np.array(plain)[others], atol=1e-6)
+
+
 @pytest.mark.slow
 def test_the_ensemble_matches_the_smoke_runs_validation_predictions_on_cache_studies(tmp_path):
     # fp16 eager inference against the training code's bf16 compiled evaluation of the same best

@@ -15,8 +15,8 @@ With `data.hold_out_labelled`, the Labelled Studies are neither trained nor vali
 epoch also predicts them (`predictions/external-epoch-NNN.parquet`), and a finished unit keeps the
 `best` epoch's as `external.parquet`. The report's external check scores the mean over units of
 those predictions per Labelled Study (or, without the switch, of their OOF) against the
-annotations; its seed spread gives, for each fold trained under several seeds, the spread of
-their macro AUC (the noise floor).
+annotations, after the config's Finding proxies (`rsna.train.proxies`); its seed spread gives,
+for each fold trained under several seeds, the spread of their macro AUC (the noise floor).
 
 A `STOP` file in the run directory, SIGINT or SIGTERM stops the run after the current optimizer
 step: the unit saves `last.pt` with that step, records the segment as `stopped`, and
@@ -80,6 +80,7 @@ from rsna.train.config import CONFIG_FILE, dump_config
 from rsna.train.inputs import to_model_input
 from rsna.train.loss import weighted_bce
 from rsna.train.metrics import AucResult, macro_auc
+from rsna.train.proxies import apply_proxies, finding_proxies
 from rsna.train.seeding import seed_everything, seed_step, seed_worker
 
 CHECKPOINT_FILE = "last.pt"
@@ -93,6 +94,8 @@ REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
 STOP_FILE = "STOP"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# Config sections that change no trained unit: a finished run may be reported again under new ones.
+REPORT_ONLY_SECTIONS = ("predict",)
 PROGRESS_SECONDS = 30.0
 # Per rank. With 4 DataLoader workers (one thread each) per GPU, 3 GPUs take 15 cores (spec story
 # 46); the main process only feeds the GPU, collating happens in the workers.
@@ -143,12 +146,14 @@ class ExternalCheck:
     `result` scores the mean over `units` run units of each Labelled Study's probabilities against
     its annotations, over `studies` Studies; `held_out` says whether the units held the Labelled
     Studies out (predictions of each unit's `best` model) or trained on them (their OOF).
+    `proxies` (`rsna.train.proxies`) were applied to the mean before scoring.
     """
 
     result: AucResult
     held_out: bool
     studies: int
     units: int
+    proxies: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -265,8 +270,10 @@ def run_experiment(
     `rsna.data.cache.resolve_version`), the Training Target version and the Series header table
     (for the folds) from `paths`. Writes the merged config, each unit's files and the report
     (module docstring). Finished units are skipped and unfinished ones resumed from `last.pt`,
-    mid-epoch at the saved step. `limit` keeps the first `limit` train and validation Studies (by
-    UID) of each unit and `epochs` overrides the config's, for smoke tests.
+    mid-epoch at the saved step; a run whose units are all finished is only reported again, so a
+    changed `predict` section (`REPORT_ONLY_SECTIONS`) re-scores it without training. `limit`
+    keeps the first `limit` train and validation Studies (by UID) of each unit and `epochs`
+    overrides the config's, for smoke tests.
 
     One device trains in this process. Several are data-parallel ranks spawned here, one per
     device (NCCL for CUDA with `NCCL_CUMEM_ENABLE=0`, note 001; gloo for CPU), `INTRA_OP_THREADS`
@@ -281,14 +288,16 @@ def run_experiment(
         `experiment_report` of the units, or `None` when the run was stopped (module docstring).
 
     Raises:
-        RunRefusedError: `run_dir` holds a different merged config, or a unit started with
-            different `limit` / `epochs` overrides; nothing is written.
+        RunRefusedError: `run_dir` holds a merged config differing outside
+            `REPORT_ONLY_SECTIONS`, or a unit started with different `limit` / `epochs`
+            overrides; nothing is written.
         ValueError: the device count does not divide the global batch (`batch_plan`).
         FileNotFoundError, ValueError: a table, the Cache version, the Training Target version
             or the encoder weights are missing or malformed (from a spawned rank, wrapped in
             `torch.multiprocessing.ProcessRaisedException`).
     """
     plan = batch_plan(cfg["train"]["global_batch"], len(devices), max_micro_batch)
+    finding_proxies(cfg)  # a bad proxy fails before the units train, not at the report
     overrides = {"limit": limit, "epochs": epochs}
     _check_resumable(cfg, run_dir, [unit_dir(run_dir, *unit) for unit in units(cfg)], overrides)
     code = code_state(paths.repo) if code is None else code
@@ -409,8 +418,8 @@ def experiment_report(
     `macro_auc_mean` (mean over units with a macro AUC), `per_finding` (mean over units that
     scored the Finding), `seed_spread` (per fold with a macro AUC under two or more seeds:
     `fold`, `seeds`, and the `macro_auc_` `mean`, sample `std`, `min` and `max` over them) and
-    `external` (`None` without `external`, else `held_out`, `studies`, `units`, `macro_auc`,
-    `per_finding`, `skipped`).
+    `external` (`None` without `external`, else `held_out`, `studies`, `units`, `proxies`,
+    `macro_auc`, `per_finding`, `skipped`).
     """
     units = [
         {"fold": fold, "seed": seed, "macro_auc": _json(result.macro), "skipped": result.skipped}
@@ -459,6 +468,7 @@ def _external_report(external: ExternalCheck) -> dict:
         "held_out": external.held_out,
         "studies": external.studies,
         "units": external.units,
+        "proxies": external.proxies,
         "macro_auc": _json(result.macro),
         "per_finding": {finding: _json(auc) for finding, auc in result.per_finding.items()},
         "skipped": result.skipped,
@@ -466,36 +476,44 @@ def _external_report(external: ExternalCheck) -> dict:
 
 
 def external_check(
-    predictions: list[pd.DataFrame], annotations: pd.DataFrame, *, held_out: bool
+    predictions: list[pd.DataFrame],
+    annotations: pd.DataFrame,
+    *,
+    held_out: bool,
+    proxies: dict[str, str] | None = None,
 ) -> ExternalCheck | None:
     """Score the mean over units of the Labelled Studies' probabilities against their annotations.
 
     `predictions` holds one table per run unit (`StudyInstanceUID` and a column per Finding);
     rows of Studies outside `annotations` (the 12 annotated 0/1 values, indexed by Study) are
-    ignored. `held_out` is recorded in the result. Returns `None` when no unit predicted a
+    ignored. `proxies` (`rsna.train.proxies.finding_proxies`) apply to the mean, as in the
+    Submission. `held_out` is recorded in the result. Returns `None` when no unit predicted a
     Labelled Study (e.g. a smoke run limited to Report-only ones).
     """
     rows = [table[table["StudyInstanceUID"].isin(annotations.index)] for table in predictions]
     probs = pd.concat(rows).groupby("StudyInstanceUID")[list(FINDINGS)].mean()
     if probs.empty:
         return None
+    proxies = proxies or {}
     values = annotations.loc[probs.index, list(FINDINGS)].to_numpy()
-    result = macro_auc(values, np.ones_like(values), probs.to_numpy())
-    return ExternalCheck(result, held_out, studies=len(probs), units=len(predictions))
+    result = macro_auc(values, np.ones_like(values), apply_proxies(probs.to_numpy(), proxies))
+    return ExternalCheck(result, held_out, studies=len(probs), units=len(predictions), proxies=proxies)
 
 
 def _external_check(job: _Job, inputs: _Inputs) -> ExternalCheck | None:
     held_out = job.cfg["data"]["hold_out_labelled"]
     name = EXTERNAL_FILE if held_out else OOF_FILE
     predictions = [pd.read_parquet(unit_dir(job.run_dir, *unit) / name) for unit in units(job.cfg)]
-    return external_check(predictions, inputs.annotations, held_out=held_out)
+    return external_check(
+        predictions, inputs.annotations, held_out=held_out, proxies=finding_proxies(job.cfg)
+    )
 
 
 def _check_resumable(cfg: dict, run_dir: Path, unit_dirs: list[Path], overrides: dict) -> None:
     stored = run_dir / CONFIG_FILE
     if stored.exists():
-        before = yaml.safe_load(stored.read_text(encoding="utf8"))
-        now = yaml.safe_load(yaml.safe_dump(cfg, sort_keys=False))
+        before = _training_part(yaml.safe_load(stored.read_text(encoding="utf8")))
+        now = _training_part(yaml.safe_load(yaml.safe_dump(cfg, sort_keys=False)))
         if before != now:
             raise RunRefusedError(
                 f"{run_dir} was started with a different merged config ({_diff(before, now)} differ); "
@@ -509,6 +527,10 @@ def _check_resumable(cfg: dict, run_dir: Path, unit_dirs: list[Path], overrides:
                 f"{unit_dir} was started with overrides {started}, not {overrides}: a smoke run and a "
                 "full run never share a unit; remove the run directory of the smoke run first"
             )
+
+
+def _training_part(cfg: dict) -> dict:
+    return {key: value for key, value in cfg.items() if key not in REPORT_ONLY_SECTIONS}
 
 
 def _diff(before: dict, now: dict, prefix: str = "") -> list[str]:
@@ -1160,6 +1182,8 @@ def _render(report: dict) -> str:
         studies, n_units = external["studies"], external["units"]
         lines += ["", f"## External check: {studies} Labelled Studies ({how}), mean of {n_units} units", ""]
         lines += [f"Macro AUC against the annotations: {number(external['macro_auc'])}", ""]
+        proxied = [f"{finding}: predicted with {proxy}" for finding, proxy in external["proxies"].items()]
+        lines += [*proxied, ""] if proxied else []
         lines += ["| Finding | AUC |", "|---|---|"]
         lines += [f"| {finding} | {number(auc)} |" for finding, auc in external["per_finding"].items()]
     return "\n".join(lines) + "\n"

@@ -30,6 +30,10 @@ augment:                        # training only (rsna.data.dataset.Augmentation)
   dropout_holes: 4              # 1 to this many boxes
   dropout_size: [0.04, 0.12]    # box side, fraction of the image side
 
+predict:                        # where predictions are scored or written, not training (rsna.train.proxies)
+  proxies: null                 # {Finding: proxy Finding}: the external check and the Submission use the
+                                # proxy's probability; changing it re-reports a finished run, no retraining
+
 model:
   encoder: convnext_tiny.in12k_ft_in1k  # timm name, or `tiny` (test stand-in)
   pretrained: true              # weights from paths `weights` (scripts/fetch_weights.py)

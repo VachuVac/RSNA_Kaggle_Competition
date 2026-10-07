@@ -59,6 +59,10 @@ _Avoid_: test set, validation, holdout score
 The spread of a score when only the training seed changes, for a fixed config. A difference smaller than the noise floor does not separate two configs.
 _Avoid_: variance, error bar (unless one is actually computed)
 
+**Finding proxy**:
+A Finding predicted with another Finding's probability instead of its own head's, set per experiment (`predict.proxies`). It applies wherever predictions are scored against annotations or written: the External check and the Submission. Used for a Finding the Training Targets never weight (Synovitis in `derived-v0`).
+_Avoid_: surrogate, fallback (that is the per-Study constant for a Study with no usable Series)
+
 **Series Descriptor**:
 The per-Series metadata in `train_series.csv` / `test_series.csv`: `Fluid_Sensitive`, `Fat_Suppression`, `Anatomical_Plane`.
 

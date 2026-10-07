@@ -4,3 +4,7 @@
 data:
   targets: derived-v0
   hold_out_labelled: true
+# Synovitis has weight 0 on every trained Study, so its head is untrained: predict it with Effusion
+# (milestone 7 ticket 01). A report-only section: rerunning the same command re-scores, no training.
+predict:
+  proxies: {Synovitis: Effusion}

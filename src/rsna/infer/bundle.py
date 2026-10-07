@@ -146,9 +146,11 @@ def build_checkpoints_bundle(run_dirs: list[Path], out: Path, *, cache_version: 
     merged config, the 0-based epoch, its fold-validation macro AUC) plus `experiment`, `fold`
     and `seed`; optimizer and scheduler state are dropped. `CHECKPOINTS_MARKER` holds the Cache
     version the runs were trained on (`cache_version`), their shared model inputs (`data`, the
-    config's `data` section without `targets`) and one entry per unit (`file`, `experiment`,
-    `fold`, `seed`, `epoch`, `cv_auc`, null when NaN) in run then unit order. The folder is also
-    zipped as `out/<dataset>.zip` and replaced whole on a rebuild. Loads the checkpoints on the CPU.
+    config's `data` section without `targets`), their shared Finding proxies (`proxies`, from
+    each run directory's `config.yaml`, `rsna.train.proxies`) and one entry per unit (`file`,
+    `experiment`, `fold`, `seed`, `epoch`, `cv_auc`, null when NaN) in run then unit order. The
+    folder is also zipped as `out/<dataset>.zip` and replaced whole on a rebuild. Loads the
+    checkpoints on the CPU.
     `cache_version` is the Cache version name whose `params.json` the code dataset carries; the
     runs must have been trained on it. Nothing is written when anything is refused.
 
@@ -157,12 +159,14 @@ def build_checkpoints_bundle(run_dirs: list[Path], out: Path, *, cache_version: 
             epoch ended).
         ValueError: the runs differ in their model inputs (Cache version, Slices per Series,
             Series per Study), so one transform and one Series choice cannot serve them all, or
-            they were trained on another Cache version than `cache_version`.
+            in their Finding proxies, or they were trained on another Cache version than
+            `cache_version`.
     """
     import torch
     import yaml
 
     from rsna.train.config import CONFIG_FILE
+    from rsna.train.proxies import finding_proxies
     from rsna.train.run import BEST_FILE, unit_dir, units
 
     configs = {run: yaml.safe_load((run / CONFIG_FILE).read_text(encoding="utf8")) for run in run_dirs}
@@ -171,6 +175,10 @@ def build_checkpoints_bundle(run_dirs: list[Path], out: Path, *, cache_version: 
     for run, data in inputs.items():
         if differing := sorted(k for k in first.keys() | data.keys() if first.get(k) != data.get(k)):
             raise ValueError(f"{run} and {run_dirs[0]} differ in model inputs {differing}")
+    proxies = {run: finding_proxies(cfg) for run, cfg in configs.items()}
+    if any(p != proxies[run_dirs[0]] for p in proxies.values()):
+        named = {run.name: p for run, p in proxies.items()}
+        raise ValueError(f"the runs differ in predict.proxies: {named}")
     if first["cache_version"] != cache_version:
         raise ValueError(
             f"{run_dirs[0]} was trained on Cache version {first['cache_version']}, the code bundle "
@@ -195,11 +203,41 @@ def build_checkpoints_bundle(run_dirs: list[Path], out: Path, *, cache_version: 
             torch.save({key: best[key] for key in BUNDLED_CHECKPOINT_KEYS} | unit, folder / name)
             cv_auc = None if math.isnan(best["cv_auc"]) else float(best["cv_auc"])
             entries.append({"file": name, **unit, "epoch": best["epoch"], "cv_auc": cv_auc})
-    marker = {"cache_version": first["cache_version"], "data": first, "units": entries}
+    marker = {
+        "cache_version": first["cache_version"],
+        "data": first,
+        "proxies": proxies[run_dirs[0]],
+        "units": entries,
+    }
     _write_json(folder / CHECKPOINTS_MARKER, marker)
     _zip(folder)
     log.info("checkpoints bundle in %s: %d units of %s", folder, len(entries), [r.name for r in run_dirs])
     return marker
+
+
+def check_proxies_reported(run_dir: Path, experiment: Path) -> None:
+    """Refuse a run directory whose report predates its experiment config's Finding proxies.
+
+    The checkpoints marker takes the proxies from `run_dir/config.yaml`, which `rsna.train.run`
+    rewrites when it reports; an experiment config `experiment` edited since then would put
+    proxies in the Submission that the external check never scored.
+
+    Raises:
+        ValueError: the proxies of `experiment` (merged over the base) and of the run's stored
+            config differ; rerun `scripts/train.py --config <experiment>` to report again.
+    """
+    import yaml
+
+    from rsna.train.config import CONFIG_FILE, load_config
+    from rsna.train.proxies import finding_proxies
+
+    configured = finding_proxies(load_config(experiment))
+    stored = finding_proxies(yaml.safe_load((run_dir / CONFIG_FILE).read_text(encoding="utf8")))
+    if configured != stored:
+        raise ValueError(
+            f"{experiment} sets predict.proxies {configured}, but {run_dir} was reported with {stored}: "
+            f"rerun scripts/train.py --config {experiment} (finished units only report again)"
+        )
 
 
 def pinned_versions(requirements: Path, packages: tuple[str, ...] = DECODER_PACKAGES) -> dict[str, str]:

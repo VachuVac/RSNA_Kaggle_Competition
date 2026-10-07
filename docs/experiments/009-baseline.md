@@ -90,6 +90,22 @@ fold 3 adds nothing.
   of it the first Study's warm-up). `validate-submission` passes all five checks. Synovitis is the
   only constant column. Nothing uploaded.
 
+## Synovitis proxy (milestone 7 ticket 01, 2026-10-07)
+
+`predict.proxies: {Synovitis: Effusion}` was added to the config after the run. The section is
+report-only: the external check and the Submission predict Synovitis with the Effusion
+probability (`rsna.train.proxies`). Rerunning the same command (`--device cpu`) trained nothing and
+only re-reported from the existing `external.parquet` files. On the 58 Labelled Studies:
+
+| | Synovitis | macro (12) | macro (11, without Synovitis) |
+|---|---|---|---|
+| untrained head (constant 0.5) | 0.500 | 0.835 | 0.865 |
+| **Effusion as proxy** | **0.761** | **0.857** | 0.865 |
+
+The other 11 Findings are unchanged, to the digit. Effusion was chosen before scoring, not picked
+from several candidates on these 58 Studies. The proxy goes into the `009-baseline` Submission
+(ticket 02). A real Synovitis signal (ticket 05) has to beat 0.761, not 0.5.
+
 ## Conclusion
 
 Keep as the milestone 5 baseline: CV 0.802 on Derived Labels v0, external check 0.835 over 12

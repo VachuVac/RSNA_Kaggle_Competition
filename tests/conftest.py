@@ -195,12 +195,14 @@ def write_run(
     cache_version: str = CACHE_VERSION,
     model=None,
     missing_best: tuple[int, ...] = (),
+    proxies: dict[str, str] | None = None,
 ) -> dict:
     """A run directory as `rsna.train.run` leaves it, with the `tiny` encoder; returns its config.
 
     Units are (fold, seed 0) for `folds`; each has `last.pt` (epoch 3) and `best.pt` (epoch 1,
     fold-validation macro AUC 0.5 + fold / 10) unless its fold is in `missing_best`. `model(cfg,
-    fold)` gives a unit's model (default: a freshly built one).
+    fold)` gives a unit's model (default: a freshly built one). `proxies` is the config's
+    `predict.proxies`.
     """
     # torch only here: the Prep Env runs tests that import this file and has no torch.
     import torch
@@ -215,6 +217,7 @@ def write_run(
                     "slices_per_series": slices, "max_series": max_series}  # fmt: skip
     cfg["model"] |= {"encoder": "tiny", "pretrained": False, "encoder_chunk": 8, "compile": False,
                      "gru_hidden": 8, "attention_hidden": 4}  # fmt: skip
+    cfg["predict"]["proxies"] = proxies
     dump_config(cfg, run_dir)
     for fold in folds:
         state = (model(cfg, fold) if model else build_model(cfg["model"], None)).state_dict()

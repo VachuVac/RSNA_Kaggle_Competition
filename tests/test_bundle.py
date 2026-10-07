@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import torch
+import yaml
 
 from rsna.config import load_paths
 from rsna.data.tables import load_submission_header, load_test_study_table
@@ -20,6 +21,7 @@ from rsna.infer.bundle import (
     WHEELS_MARKER,
     build_bundle,
     build_checkpoints_bundle,
+    check_proxies_reported,
     find_dataset,
     install_wheels,
 )
@@ -295,3 +297,54 @@ def test_checkpoints_on_another_cache_version_than_the_code_are_refused_before_w
             [tmp_path / "006-smoke"], tmp_path / "bundle", cache_version="s384-mmpad-p005-995"
         )
     assert not (tmp_path / "bundle").exists()
+
+
+def test_the_checkpoints_marker_records_the_runs_finding_proxies(tmp_path, make_run):
+    make_run(tmp_path / "009-baseline", folds=[0], proxies={"Synovitis": "Effusion"})
+
+    marker = build_checkpoints_bundle([tmp_path / "009-baseline"], tmp_path / "bundle", cache_version=VERSION)
+
+    assert marker["proxies"] == {"Synovitis": "Effusion"}
+
+
+def test_a_run_directory_from_before_proxies_bundles_with_none(tmp_path, make_run):
+    make_run(tmp_path / "009-baseline", folds=[0])
+    stored = tmp_path / "009-baseline" / "config.yaml"
+    cfg = yaml.safe_load(stored.read_text(encoding="utf8"))
+    del cfg["predict"]
+    stored.write_text(yaml.safe_dump(cfg), encoding="utf8")
+
+    marker = build_checkpoints_bundle([tmp_path / "009-baseline"], tmp_path / "bundle", cache_version=VERSION)
+
+    assert marker["proxies"] == {}
+
+
+def test_a_run_reported_with_its_experiment_configs_proxies_passes(tmp_path, make_run):
+    make_run(tmp_path / "009-baseline", folds=[0], proxies={"Synovitis": "Effusion"})
+    experiment = tmp_path / "009-baseline.yaml"
+    experiment.write_text(
+        "data:\n  targets: tiny\npredict:\n  proxies: {Synovitis: Effusion}\n", encoding="utf8"
+    )
+
+    check_proxies_reported(tmp_path / "009-baseline", experiment)
+
+
+def test_a_run_not_reported_again_after_its_proxies_changed_is_refused(tmp_path, make_run):
+    make_run(tmp_path / "009-baseline", folds=[0])
+    experiment = tmp_path / "009-baseline.yaml"
+    experiment.write_text(
+        "data:\n  targets: tiny\npredict:\n  proxies: {Synovitis: Effusion}\n", encoding="utf8"
+    )
+
+    with pytest.raises(ValueError, match="rerun scripts/train.py"):
+        check_proxies_reported(tmp_path / "009-baseline", experiment)
+
+
+def test_runs_with_different_finding_proxies_are_not_bundled_together(tmp_path, make_run):
+    make_run(tmp_path / "005-a", folds=[0], proxies={"Synovitis": "Effusion"})
+    make_run(tmp_path / "006-b", folds=[0])
+
+    with pytest.raises(ValueError, match="proxies"):
+        build_checkpoints_bundle(
+            [tmp_path / "005-a", tmp_path / "006-b"], tmp_path / "bundle", cache_version=VERSION
+        )

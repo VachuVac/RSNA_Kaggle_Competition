@@ -29,6 +29,7 @@ from rsna.infer.bundle import (
     WHEELS_DATASET,
     build_bundle,
     build_checkpoints_bundle,
+    check_proxies_reported,
 )
 from rsna.preprocess.preprocessing_pass import head_commit
 
@@ -57,11 +58,17 @@ def main(argv: list[str] | None = None) -> int:
         commit += "-dirty"
         print("warning: uncommitted changes under src/ or configs/ go into the bundle", file=sys.stderr)
 
+    runs = [paths.checkpoints / experiment for experiment in args.experiment]
+    for run in runs:  # before anything is written
+        try:
+            check_proxies_reported(run, paths.repo / "configs" / "exp" / f"{run.name}.yaml")
+        except ValueError as error:
+            print(f"refused: {error}", file=sys.stderr)
+            return 1
     marker = build_bundle(paths.repo, paths.cache / args.version, out, git_commit=commit)
     print(f"commit {marker['git_commit']}, Cache version {marker['cache_version']}")
     datasets = [CODE_DATASET, WHEELS_DATASET]
     if args.experiment:
-        runs = [paths.checkpoints / experiment for experiment in args.experiment]
         checkpoints = build_checkpoints_bundle(runs, out, cache_version=marker["cache_version"])
         for unit in checkpoints["units"]:
             print(f"  {unit['file']}: epoch {unit['epoch']}, fold-validation macro AUC {unit['cv_auc']}")

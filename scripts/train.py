@@ -19,9 +19,10 @@ appended to `<repo>/logs/<experiment id>.log`. The pretrained encoder weights mu
 first (`scripts/fetch_weights.py`).
 
 Stop cleanly with `touch <run directory>/STOP`, Ctrl-C or `docker stop`: the current step
-finishes, a checkpoint is saved and the script exits 0 (a second Ctrl-C kills at once). Rerun the
+finishes, a checkpoint is saved and the script exits 3 (a second Ctrl-C kills at once). Rerun the
 same command to resume: finished units are skipped, the rest continue at the saved step. A
 changed config, or `--limit` / `--epochs` differing from how a unit started, is refused (exit 1).
+Exit 0 means every unit finished, which the run queue (`scripts/run_queue.py`) relies on.
 """
 
 import argparse
@@ -33,6 +34,7 @@ from pathlib import Path
 import torch
 
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
+from rsna.run_queue import EXIT_STOPPED
 from rsna.train.config import experiment_id, load_config
 from rsna.train.run import (
     INTRA_OP_THREADS,
@@ -97,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"run directory: {run_dir}")
     if report is None:
         print("stopped; rerun the same command to resume")
-        return 0
+        return EXIT_STOPPED
     print(json.dumps(report, indent=2))
     return 0
 

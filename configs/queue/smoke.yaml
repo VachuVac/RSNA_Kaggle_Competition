@@ -1,0 +1,9 @@
+# Smoke queue for ticket 03 of milestone 7: one short training job and one labelling job, to show
+# that a container stop mid-job is recovered by rerunning scripts/run_queue.py. Five fold units of
+# two epochs on 8 Studies leave time to interrupt the training job; the labelling job finds the 8
+# dev Studies already labelled, so it only loads the model and skips them.
+jobs:
+  - train: configs/exp/005-smoke.yaml
+    args: [--limit, 8, --epochs, 2]
+  - label: configs/labels/derived-v0.yaml
+    args: [--studies, dev, --limit, 8]

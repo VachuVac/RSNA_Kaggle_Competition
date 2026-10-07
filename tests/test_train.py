@@ -22,6 +22,7 @@ from rsna.data.tables import FINDINGS
 from rsna.data.targets import WEIGHT_COLUMNS, derived_source, labelled_only_targets, write_targets
 from rsna.data.transform import TransformParams
 from rsna.preprocess.series_headers import HEADER_TABLE_FILE, IOP_COLUMNS
+from rsna.run_queue import EXIT_STOPPED
 from rsna.train.config import load_config
 from rsna.train.metrics import AucResult, macro_auc
 from rsna.train.run import (
@@ -518,7 +519,7 @@ def test_a_signal_stops_the_script_cleanly_with_a_checkpoint(tmp_path, signum):
     process.send_signal(signum)
     out, err = process.communicate(timeout=120)
 
-    assert process.returncode == 0, err
+    assert process.returncode == EXIT_STOPPED, err
     checkpoint = torch.load(
         tmp_path / "checkpoints" / "005-tiny" / "fold0-seed0" / "last.pt",
         map_location="cpu",

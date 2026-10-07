@@ -43,9 +43,21 @@ _Avoid_: mention, extraction result
 A 0/1 value for a Finding produced from a Report's Report Status rather than by annotation, for a Report-only Study only: `present` → 1, `absent` and `not mentioned` → 0. An `uncertain` status yields no Derived Label (weight 0). A Derived Label version is named by its labeller config (`configs/labels/<version>.yaml`), which fixes this mapping and may give a Finding weight 0 on every Report-only Study; it is written as the Training Target version of the same name, in which Labelled Studies keep their annotation.
 _Avoid_: pseudo-label, silver label
 
+**Dev split** / **Locked split**:
+The two halves of the Labelled Studies (29/29), rebuilt from the Study table and a seed, never stored. Derived Labels are tuned freely against the dev split; the locked split is scored once per Derived Label version, and that score is appended to the locked ledger in `cache/derived-labels/`.
+_Avoid_: validation set, test set (both mean something else here)
+
 **Training Target**:
 The per-Finding value in [0, 1] and weight a Study is trained against: from the annotation for a Labelled Study, from Derived Labels for a Report-only Study. A weight of 0 means the Finding is not trained on for that Study. A Study with neither (a Report-only Study before any Derived Label exists) has every weight 0. One named, immutable version of the whole set is what a config refers to.
 _Avoid_: label (keep it for the 0/1 value), target table, y
+
+**External check**:
+The score of a trained model on the Labelled Studies held out of its training, against their annotations: macro ROC AUC over the 12 Findings. Distinct from CV, which scores against Training Targets that may be Derived Labels. It is the yardstick for comparing Training Target versions, since CV against different versions does not compare.
+_Avoid_: test set, validation, holdout score
+
+**Noise floor**:
+The spread of a score when only the training seed changes, for a fixed config. A difference smaller than the noise floor does not separate two configs.
+_Avoid_: variance, error bar (unless one is actually computed)
 
 **Series Descriptor**:
 The per-Series metadata in `train_series.csv` / `test_series.csv`: `Fluid_Sensitive`, `Fat_Suppression`, `Anatomical_Plane`.

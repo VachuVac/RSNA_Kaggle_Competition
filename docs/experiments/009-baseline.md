@@ -106,6 +106,13 @@ The other 11 Findings are unchanged, to the digit. Effusion was chosen before sc
 from several candidates on these 58 Studies. The proxy goes into the `009-baseline` Submission
 (ticket 02). A real Synovitis signal (ticket 05) has to beat 0.761, not 0.5.
 
+Bundle: `scripts/build_bundle.py --experiment 009-baseline` from a clean checkout of `075ff01`
+(marker `proxies: {Synovitis: Effusion}`; 5 units, 611 MB, zip 568 MB). It refuses a run whose
+experiment config's proxies differ from those it was reported with. The notebook ran headless on
+the Raw Data sample (`CUDA_VISIBLE_DEVICES=3`): 3 Studies, 0 fallbacks, 557 Slices in 15.7 s wall,
+model 11.1 s. `validate-submission` passes all five checks. No column is constant now, and
+Synovitis equals Effusion in every row. Nothing uploaded: ticket 02 submits this bundle.
+
 ## Conclusion
 
 Keep as the milestone 5 baseline: CV 0.802 on Derived Labels v0, external check 0.835 over 12

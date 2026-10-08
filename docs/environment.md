@@ -12,7 +12,7 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 | RAM | ~576 GB |
 | GPU | 4× NVIDIA RTX A5000, 24 GB each, **WDDM** driver model |
 | NVIDIA driver | 573.24 → **CUDA 12.8 ceiling** for containers |
-| User | `ms\vachuvac`, **not an administrator** |
+| User | `ms\vachuvac`, has admin rights (corrected 2026-10-08; this line said otherwise before) |
 | Python (host) | `E:\ProgramData\anaconda3` (conda, Python 3.12) |
 
 ## Drives
@@ -65,7 +65,7 @@ The machine, its drives, Docker, and the measured facts that shaped the architec
 - **Pinned host memory runs out long before RAM does under WSL2** (measured 2026-10-05, milestone 5 ticket 07). Training on 3 GPUs with `pin_memory=True` DataLoaders failed in epoch 2 with `CUDA error: out of memory` in the pin memory thread of one rank: each epoch's loaders leave pinned buffers of new sizes in torch's host cache. The small pinned allocations of `scripts/check_container.py` pass. Training loaders do not pin (`rsna.train.run`).
 - The WSL VM mounts `C:`, `D:`, `E:`, `F:` only. `Z:` is a per-user mapped drive (DriveType=4) and is **not** visible; a bind mount of a `Z:` path **silently mounts an empty directory**. If a container sees no data, check this first.
 - Virtual disk (`CustomWslDistroDir`) must be on a local drive. Pointing it at `Z:` fails with `Wsl/Service/RegisterDistro/MountDisk/HNS/E_ACCESSDENIED` and a restart loop (hit once, 2026-09-16).
-- The VHDX is sparse and its size limit cannot be capped on the WSL2 backend. It grows and never shrinks; `docker system prune` frees space inside it only. Budget ~40 GB; watch "Disk: X GB used" in the Docker status bar.
+- The VHDX is sparse and its size limit cannot be capped on the WSL2 backend. It grows and never shrinks on its own; `docker system prune` frees space inside it only. To give space back to `D:`: prune, quit Docker Desktop, `wsl --shutdown`, then compact the `.vhdx` under `D:\Vachuskuv_pruser\DockerDesktopWSL` from an admin `diskpart` (`select vdisk file=...`, `attach vdisk readonly`, `compact vdisk`, `detach vdisk`). On 2026-10-08 it had grown to ~110 GB, and a full `D:` turned it read-only mid-build and broke Docker's start. Budget ~40 GB; watch "Disk: X GB used" in the Docker status bar.
 - The image and the repo hold no secrets. The running Training Container holds the Claude credential in the `rsna-claude-config` named volume (ADR-0007).
 
 ### Docker disk budget

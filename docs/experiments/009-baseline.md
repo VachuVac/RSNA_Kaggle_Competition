@@ -42,7 +42,7 @@ every fold):
 | 3 | 3 454 / 863 | **0.6933** | stalled in training (below) |
 | 4 | 3 451 / 866 | 0.8471 | |
 | **CV mean** | | **0.8020** | 0.829 without fold 3 |
-| Public LB | | not submitted | |
+| Public LB | | **0.871** (with the Synovitis proxy) | |
 
 Per Finding, mean over the 5 folds (CV, Derived Labels) beside the **external check** (the mean of
 the five `best` models on the 58 held-out Labelled Studies, scored against their annotations):
@@ -118,16 +118,20 @@ Synovitis equals Effusion in every row. Nothing uploaded: ticket 02 submits this
 The first candidate through `scripts/submit.py` (`.claude/skills/submit-candidate/`), the bundle
 above unchanged. Dry run in the Training Container (2026-10-08): all three datasets to upload (no
 upload recorded yet: code 0.2 MB, wheels 5.3 MB, checkpoints 568 MB), the notebook at `075ff01`,
-description `009-baseline @075ff01, proxies Synovitis<-Effusion`. Pending the developer's run on
-the host; this run also answers whether Kaggle accepts a scripted code-competition submission.
+description `009-baseline @075ff01, proxies Synovitis<-Effusion`. Run by the developer on the host
+on 2026-10-08, 13:55–14:00 local time (11:55–12:00 UTC).
 
 | | |
 |---|---|
-| Scripted submission accepted | pending |
-| Notebook version, its run on the placeholder (push to end) | pending |
-| Public LB (macro AUC, 12 Findings) | pending |
-| Kaggle wall time of the scoring rerun | pending |
-| Fallbacks in the placeholder run | pending |
+| Scripted submission accepted | yes: `competition_submit_code` accepted it, no clicks needed |
+| Notebook version, its run on the placeholder (push to end) | `rsna-knee-submission` v2, 182 s |
+| **Public LB (macro AUC, 12 Findings)** | **0.871** |
+| Kaggle wall time of the scoring rerun | not recorded: submitted 12:00 UTC, complete when next checked; the exact time is on the Submissions page |
+| Fallbacks in the placeholder run | not read |
+
+**Public LB 0.871** sits between the external check without the proxy (0.835) and with it (0.857
+over 12 Findings), and above Derived-Label CV (0.802). This is the score every later candidate
+must beat on public LB (ADR-0011).
 
 ## Conclusion
 

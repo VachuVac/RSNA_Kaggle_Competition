@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rsna.infer.submit import (
+from rsna.submit import (
     COMPETITION,
     NOTEBOOK_SLUG,
     DatasetVersion,
@@ -63,20 +63,25 @@ class FakeKaggle:
         self.pushed_notebook: str | None = None
         self.submitted: list[tuple[str, int, str]] = []
         self.processing = "ready"
-        self.run_status = ["running", "complete"]
+        self.uploaded: set[str] = set()
+        # The first reads still show the previous version's run (existence check, stale end).
+        self.run_status = ["complete", "complete", "running", "complete"]
+        self.notebook_exists = True
         self.refuse_submit = False
 
     def dataset_version(self, ref: str) -> DatasetVersion | None:
         name = ref.split("/")[1]
         if name not in self.versions:
             return None
-        return DatasetVersion(self.processing, self.versions[name])
+        status = self.processing if name in self.uploaded else "ready"
+        return DatasetVersion(status, self.versions[name])
 
     def upload_dataset(self, folder: Path, *, new: bool, notes: str) -> None:
         meta = json.loads((folder / "dataset-metadata.json").read_text(encoding="utf8"))
         name = meta["id"].split("/")[1]
         files = sorted(p.name for p in folder.iterdir() if p.name != "dataset-metadata.json")
         self.uploads.append((meta["id"], new, files))
+        self.uploaded.add(name)
         self.versions[name] = self.versions.get(name, 0) + 1
 
     def push_notebook(self, folder: Path) -> int:
@@ -84,7 +89,9 @@ class FakeKaggle:
         self.pushed_notebook = (folder / self.pushed["code_file"]).read_text(encoding="utf8")
         return 7
 
-    def notebook_status(self, ref: str) -> tuple[str, str]:
+    def notebook_status(self, ref: str) -> tuple[str, str] | None:
+        if not self.notebook_exists:
+            return None
         status = self.run_status.pop(0) if len(self.run_status) > 1 else self.run_status[0]
         return status, "cell 3 raised" if status == "error" else ""
 
@@ -214,7 +221,7 @@ def test_a_refused_submission_leaves_the_steps_to_click(tmp_path):
 def test_a_failed_notebook_run_is_not_submitted(tmp_path):
     plan = plan_submission(write_bundle(tmp_path / "bundle"), tmp_path / "submit.state.json", owner="vv")
     kaggle = FakeKaggle()
-    kaggle.run_status = ["running", "error"]
+    kaggle.run_status = ["complete", "running", "error"]
 
     result = run(plan, kaggle, tmp_path)
 
@@ -223,23 +230,56 @@ def test_a_failed_notebook_run_is_not_submitted(tmp_path):
     assert kaggle.submitted == []
 
 
-def test_a_dataset_whose_processing_fails_stops_before_the_notebook_and_uploads_again_next_time(tmp_path):
+def test_a_dataset_whose_processing_fails_stops_before_the_notebook(tmp_path):
+    plan = plan_submission(write_bundle(tmp_path / "bundle"), tmp_path / "submit.state.json", owner="vv")
+    kaggle = FakeKaggle()
+    kaggle.processing = "failed"
+
+    result = run(plan, kaggle, tmp_path)
+
+    assert result.status == "failed"
+    assert kaggle.pushed is None
+
+
+def test_a_dataset_whose_processing_failed_is_uploaded_again_next_time(tmp_path):
     state = tmp_path / "submit.state.json"
     bundle = write_bundle(tmp_path / "bundle")
     kaggle = FakeKaggle()
     kaggle.processing = "failed"
+    run(plan_submission(bundle, state, owner="vv"), kaggle, tmp_path)
 
-    result = run(plan_submission(bundle, state, owner="vv"), kaggle, tmp_path)
+    plan = plan_submission(bundle, state, owner="vv")
+
+    assert [u.changed for u in plan.uploads] == [True, True, True]
+
+
+def test_the_previous_versions_finished_run_is_not_taken_for_the_pushed_one(tmp_path):
+    plan = plan_submission(write_bundle(tmp_path / "bundle"), tmp_path / "submit.state.json", owner="vv")
+    kaggle = FakeKaggle()
+    kaggle.run_status = ["complete", "complete", "running", "error"]
+
+    result = run(plan, kaggle, tmp_path)
 
     assert result.status == "failed"
+    assert kaggle.submitted == []
+
+
+def test_a_missing_notebook_is_not_created_by_the_push(tmp_path):
+    plan = plan_submission(write_bundle(tmp_path / "bundle"), tmp_path / "submit.state.json", owner="vv")
+    kaggle = FakeKaggle()
+    kaggle.notebook_exists = False
+
+    result = run(plan, kaggle, tmp_path)
+
+    assert result.status == "failed"
+    assert "rsna-knee-submission" in result.message
     assert kaggle.pushed is None
-    assert all(u.changed for u in plan_submission(bundle, state, owner="vv").uploads)
 
 
 def test_a_notebook_run_that_does_not_finish_in_time_fails_with_its_page(tmp_path):
     plan = plan_submission(write_bundle(tmp_path / "bundle"), tmp_path / "submit.state.json", owner="vv")
     kaggle = FakeKaggle()
-    kaggle.run_status = ["running"]
+    kaggle.run_status = ["complete", "running"]
     clock = iter(range(0, 10**6, 60))
 
     result = run(plan, kaggle, tmp_path, run_timeout_s=600, clock=lambda: next(clock))

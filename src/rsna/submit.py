@@ -50,6 +50,8 @@ LICENSE = "other"
 DATASET_METADATA = "dataset-metadata.json"
 KERNEL_METADATA = "kernel-metadata.json"
 T = TypeVar("T")
+# How long after a push an ended status may still be the previous version's (`_RunWatch`).
+STALE_S = 600
 RUN_DONE = ("complete", "error", "cancel_acknowledged", "cancel_requested")
 
 
@@ -83,8 +85,8 @@ class Kaggle(Protocol):
         `folder` holds its `KERNEL_METADATA`. Raises RuntimeError when Kaggle refuses.
         """
 
-    def notebook_status(self, ref: str) -> tuple[str, str]:
-        """(status, failure message) of the notebook's latest run.
+    def notebook_status(self, ref: str) -> tuple[str, str] | None:
+        """(status, failure message) of the notebook's latest run; None when there is no notebook.
 
         The status is lower case: `queued`, `running`, `complete`, `error`, ...
         """
@@ -247,16 +249,21 @@ def submit_candidate(
         _record(state_file, upload)
         log.info("%s version %d ready", upload.ref, after.number)
 
+    page = f"https://www.kaggle.com/code/{plan.kernel}"
+    if kaggle.notebook_status(plan.kernel) is None:
+        # A push to a missing slug would create a new notebook, pinned to today's Kaggle Runtime.
+        return SubmitResult(
+            "failed",
+            f"no notebook at {page}: the Submission notebook's slug must be {NOTEBOOK_SLUG} "
+            "(note 004 created it in the web UI, pinned to the original environment)",
+        )
     folder = _stage_notebook(stage / "notebook", plan, notebook)
     version = kaggle.push_notebook(folder)
-    page = f"https://www.kaggle.com/code/{plan.kernel}"
     log.info(
         "pushed %s version %d; its run on the placeholder test set started: %s", plan.kernel, version, page
     )
     started = clock()
-    # Read right after the push, the status can still be the previous version's `complete`.
-    sleep(poll_s)
-    run = wait.until(lambda: _finished(kaggle.notebook_status(plan.kernel)), run_timeout_s)
+    run = wait.until(_RunWatch(kaggle, plan.kernel, started, clock).finished, run_timeout_s)
     if run is None:
         return SubmitResult(
             "failed",
@@ -322,14 +329,29 @@ def _message(commit: str, checkpoints: dict) -> str:
 
 
 def _processed(current: DatasetVersion | None, before: DatasetVersion | None) -> DatasetVersion | None:
-    # The old version stays `ready` until the new one exists, so wait for the number to move.
-    if current is None or (before is not None and current.number <= before.number):
+    if current is None:
         return None
-    return current if current.status in ("ready", "failed", "deleted") else None
+    if current.status in ("failed", "deleted") and (before is None or before.status != current.status):
+        return current
+    # The old version stays `ready` until the new one exists, so wait for the number to move.
+    if before is not None and current.number <= before.number:
+        return None
+    return current if current.status == "ready" else None
 
 
-def _finished(run: tuple[str, str]) -> tuple[str, str] | None:
-    return run if run[0] in RUN_DONE else None
+class _RunWatch:
+    # The status is the notebook's latest session, which right after a push can still be the
+    # previous version's: an end counts once the new run was seen, or after `STALE_S`.
+    def __init__(self, kaggle: Kaggle, kernel: str, pushed: float, clock: Callable[[], float]) -> None:
+        self.kaggle, self.kernel, self.pushed, self.clock = kaggle, kernel, pushed, clock
+        self.seen_running = False
+
+    def finished(self) -> tuple[str, str] | None:
+        run = self.kaggle.notebook_status(self.kernel)
+        if run is None or run[0] not in RUN_DONE:
+            self.seen_running = self.seen_running or run is not None
+            return None
+        return run if self.seen_running or self.clock() - self.pushed >= STALE_S else None
 
 
 class _Waiter:
@@ -451,11 +473,19 @@ class KaggleApiClient:
             raise RuntimeError(f"notebook pushed, but these inputs could not be attached: {invalid}")
         return int(response.version_number)
 
-    def notebook_status(self, ref: str) -> tuple[str, str]:
-        """`Kaggle.notebook_status`."""
-        response = self.api.kernels_status(ref)
-        status = getattr(response.status, "name", str(response.status)).lower()
-        return status, response.failure_message or ""
+    def notebook_status(self, ref: str) -> tuple[str, str] | None:
+        """`Kaggle.notebook_status`; a notebook Kaggle hides (403) or lacks (404) is None."""
+        from requests import HTTPError
+
+        try:
+            response = self.api.kernels_status(ref)
+        except ValueError:  # how kaggle 2.2.4 reports a 401/403
+            return None
+        except HTTPError as error:
+            if error.response is not None and error.response.status_code == 404:
+                return None
+            raise
+        return _enum_name(response.status), response.failure_message or ""
 
     def submit(self, kernel: str, version: int, message: str) -> str:
         """`Kaggle.submit`; an HTTP error or a refused argument is a refusal."""
@@ -477,9 +507,13 @@ class KaggleApiClient:
             {
                 "date": str(row.date),
                 "description": row.description,
-                "status": getattr(row.status, "name", str(row.status)).lower(),
+                "status": _enum_name(row.status),
                 "public_score": row.public_score,
             }
             for row in rows
             if row is not None
         ]
+
+
+def _enum_name(value: object) -> str:
+    return getattr(value, "name", str(value)).lower()

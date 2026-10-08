@@ -15,7 +15,7 @@ It uploads new versions of the private datasets `<you>/rsna-knee-code`, `rsna-kn
 (`logs/submit.state.json`); pushes `notebooks/submission.ipynb` at the bundle's commit as a new
 version of `<you>/rsna-knee-submission` (internet off, GPU T4 x2, pinned to its original Kaggle
 Runtime); waits for that version's run on the placeholder test set; and submits it to the
-competition (`rsna.infer.submit`). Progress goes to `logs/submit.log` and the console.
+competition (`rsna.submit`). Progress goes to `logs/submit.log` and the console.
 
 Your part: run the command, and when it prints "submit by hand", do the four clicks it lists
 (Kaggle may refuse a scripted code-competition submission). The score arrives when Kaggle's rerun
@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
-from rsna.infer.submit import NOTEBOOK, KaggleApiClient, plan_submission, submit_candidate, submit_version
+from rsna.submit import NOTEBOOK, KaggleApiClient, plan_submission, submit_candidate, submit_version
 
 EXIT_CODES = {"submitted": 0, "manual": 0, "failed": 1}
 
@@ -89,7 +89,11 @@ def _with_kaggle(
                 kaggle, owner=kaggle.username, version=args.version, message=args.message, log=log
             )
         else:
-            plan = plan_submission(bundle, state_file, owner=kaggle.username)
+            try:
+                plan = plan_submission(bundle, state_file, owner=kaggle.username)
+            except (FileNotFoundError, ValueError) as error:
+                print(f"refused: {error}", file=sys.stderr)
+                return 2
             log.info("submit.py\n%s", plan.describe())
             result = submit_candidate(
                 plan,
@@ -100,7 +104,7 @@ def _with_kaggle(
                 log=log,
                 message=args.message,
             )
-    except RuntimeError as error:  # no credential, or Kaggle refused an upload or the push
+    except (RuntimeError, ValueError) as error:  # no credential, or Kaggle refused a call
         log.error("failed: %s", error)
         return 1
     (log.info if result.status != "failed" else log.error)("%s: %s", result.status, result.message)

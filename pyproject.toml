@@ -49,6 +49,8 @@ max-doc-length = 100
 # The Submission notebook imports it before installing the decoder wheels, so pydicom (via rsna.data)
 # is imported only inside the builder.
 "src/rsna/infer/bundle.py" = ["PLC0415"]
+# kaggle is in the Prep Env only, and importing it authenticates; the tests import the module without it.
+"src/rsna/infer/submit.py" = ["PLC0415"]
 
 [tool.ruff.format]
 docstring-code-format = true

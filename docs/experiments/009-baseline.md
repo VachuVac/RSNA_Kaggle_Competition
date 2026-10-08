@@ -113,6 +113,22 @@ the Raw Data sample (`CUDA_VISIBLE_DEVICES=3`): 3 Studies, 0 fallbacks, 557 Slic
 model 11.1 s. `validate-submission` passes all five checks. No column is constant now, and
 Synovitis equals Effusion in every row. Nothing uploaded: ticket 02 submits this bundle.
 
+## Submission (milestone 7 ticket 02)
+
+The first candidate through `scripts/submit.py` (`.claude/skills/submit-candidate/`), the bundle
+above unchanged. Dry run in the Training Container (2026-10-08): all three datasets to upload (no
+upload recorded yet: code 0.2 MB, wheels 5.3 MB, checkpoints 568 MB), the notebook at `075ff01`,
+description `009-baseline @075ff01, proxies Synovitis<-Effusion`. Pending the developer's run on
+the host; this run also answers whether Kaggle accepts a scripted code-competition submission.
+
+| | |
+|---|---|
+| Scripted submission accepted | pending |
+| Notebook version, its run on the placeholder (push to end) | pending |
+| Public LB (macro AUC, 12 Findings) | pending |
+| Kaggle wall time of the scoring rerun | pending |
+| Fallbacks in the placeholder run | pending |
+
 ## Conclusion
 
 Keep as the milestone 5 baseline: CV 0.802 on Derived Labels v0, external check 0.835 over 12

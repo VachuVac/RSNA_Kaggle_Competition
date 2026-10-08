@@ -1,0 +1,12 @@
+# Milestone 7 ticket 04: 009-baseline trained longer, 15 epochs with 2 warm-up epochs (were 10 and 1).
+# Every unit of 009 and 010 was still improving at its last epoch, the seed spread follows how fast
+# the train loss falls, and fold 3 stalled for three epochs at the start. Both changes together on
+# purpose; split them if this loses. Note: docs/experiments/011-longer-training.md.
+data:
+  targets: derived-v0
+  hold_out_labelled: true
+predict:
+  proxies: {Synovitis: Effusion}
+train:
+  epochs: 15
+  warmup_epochs: 2

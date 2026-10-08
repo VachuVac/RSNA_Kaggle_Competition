@@ -4,4 +4,5 @@
 # the queue sets them). Finished jobs are skipped; editing a job's args makes it a new job, editing
 # its config file does not (a changed config gets a new name).
 # Append jobs here and commit before starting the queue.
-jobs: []
+jobs:
+  - train: configs/exp/011-longer-training.yaml   # milestone 7 ticket 04, ~9-10 h

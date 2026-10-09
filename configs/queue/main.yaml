@@ -7,3 +7,9 @@
 jobs:
   - train: configs/exp/011-longer-training.yaml   # milestone 7 ticket 04, ~9-10 h
   - train: configs/exp/012-synovitis-derived.yaml  # milestone 7 ticket 05, ~8.5 h
+  - train: configs/exp/913-convnextv2-tiny-smoke.yaml  # ticket 07: fit check of 013 (memory, compile)
+    args: [--limit, '8', --epochs, '1']
+  - train: configs/exp/013-convnextv2-tiny.yaml    # milestone 7 ticket 07, backbone A/B, ~10-12 h
+  - train: configs/exp/914-convnext-dinov3-smoke.yaml  # ticket 07: fit check of 014
+    args: [--limit, '8', --epochs, '1']
+  - train: configs/exp/014-convnext-dinov3.yaml    # milestone 7 ticket 07, backbone A/B, ~9-10 h

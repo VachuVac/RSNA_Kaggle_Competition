@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -13,6 +15,10 @@ train:
   epochs: 10
   lr: [1, 2]
 """
+
+EXPERIMENTS = Path(__file__).resolve().parents[1] / "configs" / "exp"
+# Queued smoke copies of an experiment under a scratch id: 9NN-slug-smoke stands in for 0NN-slug.
+SMOKE_COPIES = sorted(EXPERIMENTS.glob("9[0-9][0-9]-*-smoke.yaml"))
 
 
 @pytest.fixture
@@ -69,3 +75,10 @@ def test_dumped_config_reads_back_equal(tmp_path):
     path = dump_config(cfg, tmp_path / "run")
 
     assert yaml.safe_load(path.read_text(encoding="utf8")) == cfg
+
+
+@pytest.mark.parametrize("smoke", SMOKE_COPIES, ids=lambda path: path.stem)
+def test_a_queued_smoke_copy_loads_equal_to_the_experiment_it_stands_in_for(smoke):
+    original = EXPERIMENTS / f"0{smoke.stem[1:].removesuffix('-smoke')}.yaml"
+
+    assert load_config(smoke) == load_config(original)

@@ -1,0 +1,15 @@
+# Milestone 7 ticket 07, backbone A/B arm 2: 011-longer-training with the DINOv3 ConvNeXt-T Slice
+# encoder (distilled from DINOv3 on LVD-1689M; DINOv3 Licence). Same architecture and ImageNet
+# mean/std as the baseline's checkpoint, so inputs are unchanged. Only the encoder differs from 011,
+# learning rates included; kept only if CV beats 011's 0.849 by more than the ~0.007 floor (note 010).
+# Note: docs/experiments/014-convnext-dinov3.md.
+data:
+  targets: derived-v0
+  hold_out_labelled: true
+predict:
+  proxies: {Synovitis: Effusion}
+model:
+  encoder: convnext_tiny.dinov3_lvd1689m
+train:
+  epochs: 15
+  warmup_epochs: 2

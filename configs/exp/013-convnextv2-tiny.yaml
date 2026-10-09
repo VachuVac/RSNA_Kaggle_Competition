@@ -1,0 +1,14 @@
+# Milestone 7 ticket 07, backbone A/B arm 1: 011-longer-training with the ConvNeXt V2-T Slice encoder
+# (FCMAE pretraining, IN-22k then IN-1k fine-tune; CC-BY-NC-4.0). Same ImageNet mean/std as the
+# baseline's checkpoint, so inputs are unchanged. Only the encoder differs from 011; kept only if CV
+# beats 011's 0.849 by more than the ~0.007 floor (note 010). Note: docs/experiments/013-convnextv2-tiny.md.
+data:
+  targets: derived-v0
+  hold_out_labelled: true
+predict:
+  proxies: {Synovitis: Effusion}
+model:
+  encoder: convnextv2_tiny.fcmae_ft_in22k_in1k
+train:
+  epochs: 15
+  warmup_epochs: 2

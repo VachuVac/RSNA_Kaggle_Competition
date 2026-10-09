@@ -70,7 +70,7 @@ macro AUC on Derived Labels v0, 11 Findings (Synovitis skipped in every fold):
 | 4 | 0.8571 | 0.8471 | 12 (0.8575) | 0.288 | 0.853 / 0.876 |
 | **CV mean** | **0.8485** | **0.8020** | | | |
 | **External check, 5 units (12 / 11 / 12 with proxy)** | **0.863 / 0.896 / 0.885** | 0.835 / 0.865 / 0.857 | | | |
-| Public LB | pending (submit-candidate) | 0.871 | | | |
+| Public LB | pending (bundle `38dab8e` handed to the developer) | 0.871 | | | |
 
 Per Finding, CV mean over the 5 folds (Derived Labels) and the external check (mean of the five
 `best` models on the 58 held-out Labelled Studies, against the annotations), beside 009:
@@ -108,6 +108,18 @@ Per Finding, CV mean over the 5 folds (Derived Labels) and the external check (m
   epoch) and ~364 s in folds 2–4, i.e. 10.3–10.5 Studies/s; fold 4's last epochs slowed to
   383–491 s (7.5 Studies/s, data wait 2 %), the GPUs again, as in 009. GPU memory 9.0 GiB peak in
   most progress lines, 10.2 GiB at most; ~3.4 CPU cores.
+
+## Submission
+
+Bundle: `scripts/build_bundle.py --experiment 011-longer-training` from a clean worktree of `38dab8e`
+(the shared checkout had another agent's uncommitted `src/` changes; marker `proxies: {Synovitis:
+Effusion}`; 5 units, `best` epochs 13 / 13 / 11 / 14 / 12, 611 MB, zip 568 MB). The notebook ran
+headless on the Raw Data sample (`RSNA_ENV=raw-sample`, `CUDA_VISIBLE_DEVICES=3`): 3 Studies,
+0 fallbacks, 557 Slices in 16.6 s wall, model 11.9 s. `validate-submission` passes all five checks;
+no column is constant, Synovitis equals Effusion in every row. Dry run (`scripts/submit.py
+--dry-run --profile container`): code and checkpoints to upload, wheels unchanged, notebook at
+`38dab8e`, description `011-longer-training @38dab8e, proxies Synovitis<-Effusion`. Submitted by
+the developer on the host; public LB to be recorded here.
 
 ## Conclusion
 

@@ -15,7 +15,8 @@ stop`; the batch in flight is lost, exit 3); a rerun resumes.
 Throughput, failures and status counts per Finding and language go to
 `<repo>/logs/derive-labels-<version>.log` and to stderr; Report text and evidence never do.
 
-Exits 2 when `train.csv`, the config or the weights are missing or unusable, 1 when the weights
+Exits 2 when `train.csv`, the config or the weights are missing or unusable (a config whose
+`statuses:` names another version is mapped, never labelled), 1 when the weights
 or an earlier run in the same directory differ from the config.
 """
 
@@ -60,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     paths = load_paths(args.profile, args.paths)
     try:
         config = load_labeller_config(args.config)
+        if config.statuses != config.version:
+            raise ValueError(
+                f"{args.config} maps the Report Statuses of {config.statuses}; label with that "
+                "version's config, then map with scripts/write_derived_targets.py"
+            )
         definitions = load_definitions(definitions_path(args.config.parent, config.definitions))
         study_table = load_study_table(paths.tables)
         if paths.weights is None:

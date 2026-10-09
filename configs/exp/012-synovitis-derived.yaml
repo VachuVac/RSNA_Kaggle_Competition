@@ -1,0 +1,10 @@
+# Milestone 7 ticket 05: 011-longer-training with Synovitis trained from Derived Labels. The Training
+# Target version derived-v0-synovitis is derived-v0 with Synovitis weight 1 on Report-only Studies
+# (same Report Statuses, same mapping). No proxy: the external check scores the trained Synovitis
+# head; the proxy is compared by re-reporting. Note: docs/experiments/012-synovitis-derived.md.
+data:
+  targets: derived-v0-synovitis
+  hold_out_labelled: true
+train:
+  epochs: 15
+  warmup_epochs: 2

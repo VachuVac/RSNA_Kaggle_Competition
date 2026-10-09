@@ -52,7 +52,9 @@ _CONFIG_KEYS = {
     "decoding": {"temperature": None, "max_tokens": None, "max_attempts": None},
     "mapping": {status: {"value": None, "weight": None} for status in STATUSES},
     "weight_zero": None,
+    "statuses": None,
 }
+_OPTIONAL_KEYS = {"statuses"}  # dotted keys a config may leave out
 _SHOWN = 5  # offending Studies quoted in an error message
 
 
@@ -72,7 +74,9 @@ class LabellerConfig:
     `version` is the config file's stem and names the Training Target version too. `model`,
     `revision` and `sha256` identify the weights; `definitions` versions the Finding definitions
     the prompt is built from. `mapping` gives each status its `(value, weight)`, each 0 or 1;
-    `weight_zero` lists the Findings given weight 0 on every Report-only Study.
+    `weight_zero` lists the Findings given weight 0 on every Report-only Study. `statuses` names
+    the version whose Report Status table is mapped: `version` itself, or an earlier version whose
+    statuses this one maps differently with no new labelling run.
     """
 
     version: str
@@ -83,6 +87,7 @@ class LabellerConfig:
     decoding: Decoding
     mapping: dict[str, tuple[float, float]]
     weight_zero: tuple[str, ...]
+    statuses: str
 
 
 def load_labeller_config(path: Path) -> LabellerConfig:
@@ -91,12 +96,14 @@ def load_labeller_config(path: Path) -> LabellerConfig:
     The file sets `model.id`, `model.revision`, `model.sha256` (of the fetched weights),
     `definitions` (the Finding definitions version), `decoding.temperature` / `max_tokens` /
     `max_attempts`, `mapping.<status>.value` / `.weight` (0 or 1) for each of `STATUSES`, and
-    `weight_zero` (a list of Findings, possibly empty).
+    `weight_zero` (a list of Findings, possibly empty), and optionally `statuses` (the version
+    whose Report Status table it maps; its own version when absent). A config naming another
+    version's statuses repeats that version's `model`, so the table's model check still holds.
 
     Raises:
         ValueError: a key is missing, unknown, left `???` or of the wrong type, a mapping number is
-            not 0 or 1, `weight_zero` names something other than a Finding, or the stem is not a
-            Training Target version name; the message names the dotted keys.
+            not 0 or 1, `weight_zero` names something other than a Finding, or the stem or
+            `statuses` is not a Training Target version name; the message names the dotted keys.
     """
     validate_version_name(path.stem)
     raw = yaml.safe_load(path.read_text(encoding="utf8")) or {}
@@ -132,6 +139,15 @@ def load_labeller_config(path: Path) -> LabellerConfig:
         raise ValueError(
             f"labeller config {path}: weight_zero names {unknown}, not Findings {list(FINDINGS)}"
         )
+
+    def version_name(name: str) -> bool:
+        try:
+            validate_version_name(name)
+        except ValueError:
+            return False
+        return True
+
+    statuses = read("statuses", str, version_name) if "statuses" in raw else path.stem
     return LabellerConfig(
         version=path.stem,
         model=read("model.id", str),
@@ -145,6 +161,7 @@ def load_labeller_config(path: Path) -> LabellerConfig:
         ),
         mapping=mapping,
         weight_zero=tuple(weight_zero),
+        statuses=statuses,
     )
 
 
@@ -341,7 +358,8 @@ def _key_problems(raw: object, expected: dict, prefix: str) -> list[str]:
     problems = [f"unknown key {prefix}{key}" for key in raw if key not in expected]
     for key, nested in expected.items():
         if key not in raw:
-            problems.append(f"missing key {prefix}{key}")
+            if f"{prefix}{key}" not in _OPTIONAL_KEYS:
+                problems.append(f"missing key {prefix}{key}")
         elif nested is not None:
             problems += _key_problems(raw[key], nested, f"{prefix}{key}.")
         elif raw[key] == MISSING:

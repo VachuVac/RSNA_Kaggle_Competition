@@ -1,0 +1,21 @@
+# Derived Labels v0 with Synovitis trained (milestone 7 ticket 05): labeller config read by
+# rsna.preprocess.report_status. It maps derived-v0's Report Statuses (no new labelling run) with
+# the same mapping, except that Synovitis has weight 1 on Report-only Studies. Synovitis was weight
+# 0 in derived-v0 from the dev split (κ 0.14-0.31 over five runs, about half the annotated
+# positives unmentioned); the locked split read 0.64. The external check of experiment 012 decides.
+statuses: derived-v0  # whose Report Status table is mapped; model below must be the one that read it
+model:
+  id: openai/gpt-oss-20b
+  revision: 6cee5e81ee83917806bbde320786a8fb61efebee
+  sha256: 4fa4917e76b558f5847c7ae9f69dcbedcec7d7d241390a4ac2590b053ae7e696
+definitions: v2
+decoding:
+  temperature: 0.0
+  max_tokens: 4096
+  max_attempts: 3
+mapping:
+  present: {value: 1, weight: 1}
+  absent: {value: 0, weight: 1}
+  not mentioned: {value: 0, weight: 1}
+  uncertain: {value: 0, weight: 0}
+weight_zero: []

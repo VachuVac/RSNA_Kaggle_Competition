@@ -6,7 +6,8 @@ Runs anywhere the Report Status table is (no LLM needed), after
     python scripts/label_agreement.py --config configs/labels/derived-v0.yaml \
         [--split-seed 0] [--rerun <status dir>] [--disagreements]
 
-Reads the Report Status table of the config's version from `<cache>/derived-labels/<version>/`,
+Reads the Report Status table the config maps (its `statuses:` version, by default its own) from
+`<cache>/derived-labels/<version>/`,
 maps it with the config's mapping (`rsna.preprocess.report_status.mapped_statuses`: no
 annotation put back, `weight_zero` not applied) and prints, as Markdown, the agreement per
 Finding on the dev split (`--split-seed` must match the run's) and macro κ. `--rerun` names a
@@ -61,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     except (FileNotFoundError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
-    statuses = read_statuses(status_dir(paths.cache, config.version))
+    statuses = read_statuses(status_dir(paths.cache, config.statuses))
     split = split_labelled(study_table, args.split_seed)
     dev = split.loc[split["split"] == DEV, "StudyInstanceUID"].tolist()
     dev_statuses = statuses[statuses["StudyInstanceUID"].astype(str).isin(dev)]

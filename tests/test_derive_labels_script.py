@@ -77,3 +77,10 @@ def test_weights_that_differ_from_the_config_exit_1(tmp_path, synthetic_paths_ya
 
     assert result.returncode == 1
     assert "weights hash ffff != config sha256 0123abcd" in result.stderr
+
+
+def test_a_config_naming_another_versions_statuses_is_not_labelled(tmp_path, synthetic_paths_yaml):
+    result = run(synthetic_paths_yaml, labels_dir(tmp_path, CONFIG + "statuses: derived-v0\n"))
+
+    assert result.returncode == 2
+    assert "derived-v0" in result.stderr

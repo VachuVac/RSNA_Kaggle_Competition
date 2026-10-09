@@ -97,6 +97,7 @@ def config(max_attempts: int = 3, temperature: float = 0.0, model: str = "org/mo
         decoding=Decoding(temperature=temperature, max_tokens=256, max_attempts=max_attempts),
         mapping={"present": (1, 1), "absent": (0, 1), "not mentioned": (0, 1), "uncertain": (0, 0)},
         weight_zero=(),
+        statuses="derived-v9",
     )
 
 

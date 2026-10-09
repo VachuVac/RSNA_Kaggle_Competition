@@ -7,6 +7,7 @@ from rsna.data.targets import (
     LABELLED_ONLY,
     WEIGHT_COLUMNS,
     derived_source,
+    differences,
     labelled_only_targets,
     load_targets,
     trained_studies,
@@ -216,3 +217,31 @@ def test_loading_an_absent_version_names_it(tmp_path, studies):
 def test_version_name_must_be_a_plain_file_name(tmp_path, studies):
     with pytest.raises(ValueError, match="version name"):
         write_targets(labelled_only_targets(studies), tmp_path, "../escape", studies)
+
+
+def test_differences_count_the_studies_whose_column_differs(studies):
+    first = labelled_only_targets(studies)
+    second = first.copy()
+    second.loc[second["StudyInstanceUID"].isin(["2.1", "2.2"]), "Synovitis weight"] = 1.0
+    second.loc[second["StudyInstanceUID"] == "2.3", "ACL"] = 1.0
+
+    assert differences(first, second).to_dict() == {"ACL": 1, "Synovitis weight": 2}
+
+
+def test_identical_targets_have_no_differences(studies):
+    targets = labelled_only_targets(studies)
+
+    assert differences(targets, targets.copy()).empty
+
+
+def test_differences_match_studies_by_uid_not_by_row(studies):
+    targets = labelled_only_targets(studies)
+
+    assert differences(targets, targets.iloc[::-1]).empty
+
+
+def test_differences_of_tables_with_other_studies_are_refused(studies):
+    targets = labelled_only_targets(studies)
+
+    with pytest.raises(ValueError, match=r"2\.3"):
+        differences(targets, targets[targets["StudyInstanceUID"] != "2.3"])

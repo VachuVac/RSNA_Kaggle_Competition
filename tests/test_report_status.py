@@ -170,6 +170,21 @@ def test_labeller_config_name_must_be_a_version_name(tmp_path):
         write_config(tmp_path, name="derived v9")
 
 
+def test_labeller_config_reads_its_own_statuses_by_default(config):
+    assert config.statuses == "derived-v9"
+
+
+def test_labeller_config_may_name_another_versions_statuses(tmp_path):
+    config = write_config(tmp_path, CONFIG_YAML + "statuses: derived-v0\n", name="derived-v0s")
+
+    assert (config.version, config.statuses) == ("derived-v0s", "derived-v0")
+
+
+def test_labeller_config_statuses_must_be_a_version_name(tmp_path):
+    with pytest.raises(ValueError, match=r"statuses has the invalid value 'derived v0'"):
+        write_config(tmp_path, CONFIG_YAML + "statuses: derived v0\n")
+
+
 def test_committed_labeller_configs_load_once_filled(tmp_path):
     for path in sorted((Path(__file__).resolve().parents[1] / "configs" / "labels").glob("*.yaml")):
         text = path.read_text(encoding="utf8").replace("???", "filled")

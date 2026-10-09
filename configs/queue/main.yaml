@@ -6,3 +6,4 @@
 # Append jobs here and commit before starting the queue.
 jobs:
   - train: configs/exp/011-longer-training.yaml   # milestone 7 ticket 04, ~9-10 h
+  - train: configs/exp/012-synovitis-derived.yaml  # milestone 7 ticket 05, ~8.5 h

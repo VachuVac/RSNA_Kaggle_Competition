@@ -105,6 +105,25 @@ def derived_source(version: str) -> str:
     return f"{DERIVED_PREFIX}{version}"
 
 
+def differences(first: pd.DataFrame, second: pd.DataFrame) -> pd.Series:
+    """Per column of `COLUMNS`, how many Studies have a different cell in `second` than in `first`.
+
+    Rows are matched by `StudyInstanceUID`, whatever their order. Only columns with a difference
+    appear, in `COLUMNS` order; an empty result means the two tables hold the same targets.
+
+    Raises:
+        ValueError: the tables do not cover the same Studies; the message names them.
+    """
+    first_rows = first.set_index(first["StudyInstanceUID"].astype(str))[list(COLUMNS[1:])]
+    second_rows = second.set_index(second["StudyInstanceUID"].astype(str))[list(COLUMNS[1:])]
+    unshared = sorted(set(first_rows.index) ^ set(second_rows.index))
+    if unshared:
+        raise ValueError(f"the two Training Target tables differ in their Studies: {_abbreviate(unshared)}")
+    second_rows = second_rows.loc[first_rows.index]
+    changed = (first_rows != second_rows).sum()
+    return changed[changed > 0].rename("Studies")
+
+
 def trained_studies(targets: pd.DataFrame, held_out: Iterable[str] = ()) -> set[str]:
     """Studies that contribute a gradient: some weight > 0, and not in `held_out`.
 

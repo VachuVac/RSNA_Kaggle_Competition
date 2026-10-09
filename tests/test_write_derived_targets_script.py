@@ -191,3 +191,45 @@ def test_locked_split_is_not_scored_without_a_git_commit(tmp_path, synthetic_pat
     assert result.returncode == 1
     assert "no git commit" in result.stderr
     assert ledger(tmp_path) == []
+
+
+def borrowing_config(tmp_path: Path) -> Path:
+    config = tmp_path / "labels" / "derived-v9s.yaml"
+    config.write_text(CONFIG.replace("weight_zero: [ACL]", "weight_zero: []") + "statuses: derived-v9\n")
+    return config
+
+
+def test_a_config_naming_another_versions_statuses_maps_that_table(tmp_path, synthetic_paths_yaml):
+    setup(tmp_path)
+
+    result = run(synthetic_paths_yaml, borrowing_config(tmp_path))
+
+    assert result.returncode == 0, result.stderr
+    targets = pd.read_parquet(tmp_path / "cache" / "targets" / "derived-v9s.parquet")
+    acl = targets.set_index("StudyInstanceUID").loc[REPORT_ONLY, ["ACL", "ACL weight"]]
+    assert acl.to_numpy().tolist() == [[0.0, 1.0]] * 4
+    assert set(targets["source"]) == {"annotation", "derived:derived-v9s"}
+
+
+def test_differences_from_the_version_whose_statuses_it_maps_are_printed(tmp_path, synthetic_paths_yaml):
+    run(synthetic_paths_yaml, setup(tmp_path))
+
+    result = run(synthetic_paths_yaml, borrowing_config(tmp_path))
+
+    # ACL had weight 0 on the 4 Report-only Studies in derived-v9; source names the version.
+    assert "| ACL weight | 4 |" in result.stdout
+    assert "| source | 4 |" in result.stdout
+    assert "| MCL" not in result.stdout.split("Differences from derived-v9")[1].split("##")[0]
+
+
+def test_a_config_naming_another_versions_statuses_is_not_scored_on_the_locked_split(
+    tmp_path, synthetic_paths_yaml
+):
+    setup(tmp_path)
+    commit(tmp_path)
+
+    result = run(synthetic_paths_yaml, borrowing_config(tmp_path), "--score-locked")
+
+    assert result.returncode == 1
+    assert "score derived-v9" in result.stderr
+    assert ledger(tmp_path) == []

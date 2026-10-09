@@ -6,12 +6,14 @@ Runs anywhere the Report Status table is (no LLM needed), after the full pass
     python scripts/write_derived_targets.py --config configs/labels/derived-v0.yaml \
         [--score-locked] [--split-seed 0]
 
-Maps the Report Status table of the config's version (`<cache>/derived-labels/<version>/`) to
+Maps the Report Status table the config names (`<cache>/derived-labels/<statuses>/`, its own
+version unless `statuses:` names an earlier one) to
 Training Targets (`rsna.preprocess.report_status.statuses_to_targets`: Labelled Studies keep
 their annotation, `weight_zero` applied) and stores them as the Training Target version of the
 same name in `<cache>/targets/` (immutable: rerunning with an unchanged table is a no-op). Prints,
 as Markdown, the failures, the status counts per Report language and the Derived Label prevalence
-on Report-only Studies beside the Labelled.
+on Report-only Studies beside the Labelled. A version that maps an earlier version's statuses
+also prints, per column, how many Studies differ from that version's stored Training Targets.
 
 `--score-locked` then scores the version on the locked split once and appends it to the ledger
 (`rsna.preprocess.reports.score_locked`), recording HEAD's commit; it prints the per-Finding
@@ -21,7 +23,8 @@ version cannot be scored twice.
 
 Exits 2 when `train.csv` or the config is missing or unusable, 1 when the status table does not
 cover every Report-only Study or fails validation, the stored version differs, or the version
-already has a locked score or the repo has no git commit.
+already has a locked score, maps another version's statuses (that version is scored), or the repo
+has no git commit.
 """
 
 import argparse
@@ -31,7 +34,7 @@ from pathlib import Path
 
 from rsna.config import DEFAULT_PATHS_YAML, load_paths
 from rsna.data.tables import FINDINGS, load_study_table
-from rsna.data.targets import write_targets
+from rsna.data.targets import differences, load_targets, targets_path, write_targets
 from rsna.preprocess.labelling import read_statuses, status_counts, status_dir
 from rsna.preprocess.preprocessing_pass import head_commit
 from rsna.preprocess.report_status import (
@@ -64,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     except (FileNotFoundError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
-    statuses = read_statuses(status_dir(paths.cache, config.version))
+    statuses = read_statuses(status_dir(paths.cache, config.statuses))
     try:
         targets = statuses_to_targets(statuses, study_table, config)
         path = write_targets(targets, paths.cache, config.version, study_table)
@@ -81,7 +84,19 @@ def main(argv: list[str] | None = None) -> int:
     print(markdown_table(by_language) + "\n")
     print(markdown_table(prevalence(targets, study_table)))
 
+    if config.statuses != config.version and targets_path(paths.cache, config.statuses).is_file():
+        changed = differences(load_targets(paths.cache, config.statuses, study_table), targets)
+        print(f"\n### Differences from {config.statuses} (Studies per column)\n")
+        print(markdown_table(changed.rename_axis("column").to_frame()) if len(changed) else "none")
+
     if args.score_locked:
+        if config.statuses != config.version:
+            print(
+                f"{config.version}: maps {config.statuses}'s Report Statuses; the locked split scores "
+                f"statuses, so score {config.statuses}",
+                file=sys.stderr,
+            )
+            return 1
         commit = head_commit(paths.repo)
         if commit is None:
             print(

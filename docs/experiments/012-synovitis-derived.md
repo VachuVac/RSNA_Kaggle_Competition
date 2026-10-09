@@ -1,6 +1,6 @@
 # 012 — Synovitis trained from Derived Labels
 
-**Date**: 2026-10-09 (config, smoke test)  **Config**: `configs/exp/012-synovitis-derived.yaml` (011 with `data.targets: derived-v0-synovitis`, no proxy)  **Commit**: pending (the run's `history.json`)
+**Date**: 2026-10-09 (config, smoke test, run, report)  **Config**: `configs/exp/012-synovitis-derived.yaml` (011 with `data.targets: derived-v0-synovitis`, no proxy)  **Commit**: `0d28e51` (queued at `e0e05c5`/`35c0dd3`; the run's `history.json` names its commit)
 
 Milestone 7 ticket 05. The parent is `011-longer-training` (note 011), the recipe kept by ticket 04.
 
@@ -73,8 +73,61 @@ Decision rule, fixed before the run:
 
 ## Results
 
-Pending.
+One segment per unit through the run queue on GPUs 1–3: 09:20–19:38 UTC on 2026-10-09 (10 h 18 min
+from the start of fold 0, ~490 s per epoch in every fold; 011's folds 2–4 ran at ~364 s per epoch, so
+012 was ~1 h 45 min slower). The report was read from the queue's console. CV is each unit's OOF
+(the last epoch) on `derived-v0-synovitis`, over **12** Findings (Synovitis is no longer skipped). It
+does not compare with 011's CV, which was over 11 Findings on `derived-v0`. The external check is the
+mean of the five `best` models on the 58 held-out Labelled Studies, scored against the annotations, with no proxy.
+
+| Fold | macro AUC (CV, 12) |
+|---|---|
+| 0 | 0.8518 |
+| 1 | 0.8508 |
+| 2 | 0.8395 |
+| 3 | 0.8498 |
+| 4 | 0.8551 |
+| **CV mean** | **0.8494** |
+| **External check, 5 units (12 / 11 without Synovitis)** | **0.877 / 0.889** (011: 0.885 with proxy / 0.896) |
+| Public LB | not submitted |
+
+Per Finding, CV (Derived Labels) and external check (58 annotated Studies), beside 011:
+
+| Finding | CV | external | 011 external |
+|---|---|---|---|
+| ACL | 0.864 | 0.973 | 0.973 |
+| MCL | 0.768 | 0.728 | 0.698 |
+| Medial Meniscus | 0.907 | 0.910 | 0.929 |
+| Lateral Meniscus | 0.821 | 0.801 | 0.825 |
+| Medial OA | 0.881 | 0.981 | 0.981 |
+| Lateral OA | 0.831 | 0.857 | 0.880 |
+| PF OA | 0.828 | 0.826 | 0.824 |
+| Effusion | 0.847 | 0.947 | 0.975 |
+| **Synovitis** | **0.808** | **0.737 trained** | **0.761 proxy (Effusion)** |
+| Baker's | 0.912 | 0.969 | 0.962 |
+| Contusion | 0.840 | 0.907 | 0.904 |
+| Fracture | 0.887 | 0.882 | 0.901 |
+| **macro** | **0.849** (12) | **0.877** (12), 0.889 (11) | 0.885 (12, proxy), 0.896 (11) |
+
+- **Trained Synovitis loses to the proxy**: 0.737 against 0.761 on the 58 Studies. The gap is well
+  inside the noise of a one-Finding AUC on ~27 positives, but its direction is the one the rule reads.
+  The head learns its Derived Labels (CV 0.808), and those labels miss about half the annotated
+  positives (note 008), so what it learns ranks the annotations no better than Effusion does.
+- **The other 11 Findings are no better**: 0.889 against 011's 0.896, a −0.007 change inside the ~0.027
+  noise of a 5-unit external macro. Effusion drops the most (0.975 → 0.947), followed by Lateral OA,
+  Lateral Meniscus, Medial Meniscus and Fracture (each about −0.02); MCL gains 0.030. Seed noise
+  alone moves single Findings this much (note 010).
+- Not re-reported with 012's own Effusion as the Synovitis proxy: with Effusion itself at 0.947
+  against 011's 0.975, it would not beat 011 + proxy.
 
 ## Conclusion
 
-Pending.
+**Discard.** Trained Synovitis (0.737) does not beat the Effusion proxy (0.761), and the external
+macro over 12 (0.877) is below 011 + proxy (0.885). Per the rule fixed before the run, 012 is not
+submitted. `derived-v0` (Synovitis weight 0) with the proxy stays, and 011 remains the leading
+candidate (public LB 0.900). `derived-v0-synovitis` stays in `cache/targets/` as a record.
+
+What this says about labels: for a Finding whose positives the Reports mostly leave unmentioned, a
+better reading of the Report cannot add the missing positives, so a stronger LLM is unlikely to pay
+for Synovitis (or PF OA, the same pattern). Next levers: the backbone A/B (ticket 07, 013/014 queued),
+which targets MCL and Lateral Meniscus, then the final ensemble (ticket 08).

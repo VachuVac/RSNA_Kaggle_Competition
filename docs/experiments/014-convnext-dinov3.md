@@ -30,8 +30,8 @@ follow-up only if 014 is close to the bar. `pretrained_cfg` mean/std are ImageNe
 `rsna.train.inputs`, so the inputs are unchanged. Weights fetched 2026-10-09 into
 `weights/convnext_tiny.dinov3_lvd1689m.safetensors` (`scripts/fetch_weights.py`).
 
-Run through the queue on GPUs 1–3 after 013, preceded by its smoke copy `914-convnext-dinov3-smoke`
-(`--limit 8 --epochs 1`). Expected ~8.5 h (same architecture and speed as 011's 8 h 33 min).
+Run through the queue on GPUs 1–3 after 013; its smoke copy `914-convnext-dinov3-smoke` (`--limit 8
+--epochs 1`) runs with 913's before both long runs. Expected ~8.5 h (same architecture and speed as 011's 8 h 33 min).
 Fit check: as in note 013, not run before queueing (no CUDA context in the development container
 while a queue job trains); the 914 queue job is the fit check.
 

@@ -17,7 +17,7 @@ train:
 """
 
 EXPERIMENTS = Path(__file__).resolve().parents[1] / "configs" / "exp"
-# Queued smoke copies of an experiment under a scratch id: 9NN-slug-smoke stands in for 0NN-slug.
+# Queued smoke copies of an experiment under a scratch id: 9NN-slug-smoke stands in for NNN-slug.
 SMOKE_COPIES = sorted(EXPERIMENTS.glob("9[0-9][0-9]-*-smoke.yaml"))
 
 
@@ -79,6 +79,8 @@ def test_dumped_config_reads_back_equal(tmp_path):
 
 @pytest.mark.parametrize("smoke", SMOKE_COPIES, ids=lambda path: path.stem)
 def test_a_queued_smoke_copy_loads_equal_to_the_experiment_it_stands_in_for(smoke):
-    original = EXPERIMENTS / f"0{smoke.stem[1:].removesuffix('-smoke')}.yaml"
+    slug = smoke.stem.split("-", 1)[1].removesuffix("-smoke")
+    originals = sorted(EXPERIMENTS.glob(f"[0-8][0-9][0-9]-{slug}.yaml"))
 
-    assert load_config(smoke) == load_config(original)
+    assert len(originals) == 1
+    assert load_config(smoke) == load_config(originals[0])

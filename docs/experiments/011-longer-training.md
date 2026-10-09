@@ -70,7 +70,7 @@ macro AUC on Derived Labels v0, 11 Findings (Synovitis skipped in every fold):
 | 4 | 0.8571 | 0.8471 | 12 (0.8575) | 0.288 | 0.853 / 0.876 |
 | **CV mean** | **0.8485** | **0.8020** | | | |
 | **External check, 5 units (12 / 11 / 12 with proxy)** | **0.863 / 0.896 / 0.885** | 0.835 / 0.865 / 0.857 | | | |
-| Public LB | pending (bundle `38dab8e` handed to the developer) | 0.871 | | | |
+| Public LB | **0.900** (bundle `38dab8e`, notebook version 3) | 0.871 | | | |
 
 Per Finding, CV mean over the 5 folds (Derived Labels) and the external check (mean of the five
 `best` models on the 58 held-out Labelled Studies, against the annotations), beside 009:
@@ -119,14 +119,16 @@ headless on the Raw Data sample (`RSNA_ENV=raw-sample`, `CUDA_VISIBLE_DEVICES=3`
 no column is constant, Synovitis equals Effusion in every row. Dry run (`scripts/submit.py
 --dry-run --profile container`): code and checkpoints to upload, wheels unchanged, notebook at
 `38dab8e`, description `011-longer-training @38dab8e, proxies Synovitis<-Effusion`. Submitted by
-the developer on the host; public LB to be recorded here.
+the developer on the host on 2026-10-09 (notebook version 3, 212 s on the placeholder, accepted):
+**public LB 0.900**, against 009's 0.871 (+0.029).
 
 ## Conclusion
 
 **Keep.** CV 0.849 against 0.802 (bar ~0.809), external check 0.885 over 12 Findings with the
 Synovitis proxy against 0.857. `011-longer-training` replaces `009-baseline` as the recipe that later
 changes are measured against (15 epochs, 2 warm-up). It is bundled with the proxy and submitted
-through `scripts/submit.py`; the public LB decides whether it replaces 009's 0.871 (ADR-0011).
+through `scripts/submit.py`: **public LB 0.900** against 009's 0.871, so it is the leading candidate
+(ADR-0011). The LB gain (+0.029) agrees in direction with the external check (+0.028 with proxy).
 
 Next: the plateau says the remaining gain is not in more epochs. Synovitis (ticket 05), MCL and the
 backbone are the next levers.

@@ -101,7 +101,8 @@ PROGRESS_SECONDS = 30.0
 # 46); the main process only feeds the GPU, collating happens in the workers.
 INTRA_OP_THREADS = 1
 # GPU memory freed before compiled code runs, for inductor's autotuning (`_autotune_headroom`).
-AUTOTUNE_HEADROOM_BYTES = 4 * 2**30
+# 4 GiB covered ConvNeXt-T; ConvNeXt V2-T's GRN backward kernel overwrites more (013 smoke).
+AUTOTUNE_HEADROOM_BYTES = 12 * 2**30
 log = logging.getLogger(__name__)
 
 
@@ -1006,9 +1007,11 @@ def _autotune_headroom(device: torch.device, compiled: bool) -> None:
     # plus the block, so the copies stay on the GPU; it needs that much free GPU memory for a
     # moment. Kernels first run in a process's first training step and first validation pass,
     # and the progress log resets the peak in between, so this runs before every epoch's steps
-    # and every validation pass (an allocation from the cache, once warm).
+    # and every validation pass. The block goes back to the driver at once: kept in torch's cache
+    # it is split by later allocations, and the next request of its full size fails.
     if compiled and device.type == "cuda":
         torch.empty(AUTOTUNE_HEADROOM_BYTES, dtype=torch.uint8, device=device)
+        torch.cuda.empty_cache()
 
 
 def _init_worker(worker_id: int) -> None:

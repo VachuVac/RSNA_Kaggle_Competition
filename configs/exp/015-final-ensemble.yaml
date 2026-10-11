@@ -1,0 +1,15 @@
+# Milestone 7 ticket 08: the final ensemble (pick 1). 011-longer-training's recipe with the Labelled
+# Studies in training (the only place they are trained on), 5 folds x 2 seeds. With the hold-out off,
+# the report's external check scores the Labelled Studies' out-of-fold predictions: weaker than a
+# hold-out, but the 2 seeds give 011's recipe its first seed spread. Synovitis keeps the Effusion
+# proxy unless a re-report without it shows the trained head ahead by >= ~0.05 (ticket 08 grilling,
+# 2026-10-11). Note: docs/experiments/015-final-ensemble.md.
+seeds: [0, 1]
+data:
+  targets: derived-v0
+  hold_out_labelled: false
+predict:
+  proxies: {Synovitis: Effusion}
+train:
+  epochs: 15
+  warmup_epochs: 2

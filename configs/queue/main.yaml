@@ -12,4 +12,7 @@ jobs:
   - train: configs/exp/914-convnext-dinov3-smoke.yaml
     args: [--limit, '8', --epochs, '1']
   - train: configs/exp/013-convnextv2-tiny.yaml    # milestone 7 ticket 07, backbone A/B, ~10-10.5 h
-  - train: configs/exp/014-convnext-dinov3.yaml    # milestone 7 ticket 07, backbone A/B, ~8.5 h
+# 014-convnext-dinov3 (ticket 07) was stopped in fold 4 on 2026-10-11 because it did not learn and is
+# not resumed (note 014); its job is removed so the queue does not resume it.
+  - train: configs/exp/015-final-ensemble.yaml     # milestone 7 ticket 08, final ensemble, 10 units, ~17-21 h
+  - train: configs/exp/016-dinov3-lr-probe.yaml    # ticket 07 follow-up: DINOv3 at lr_encoder 1e-5, fold 0, ~40 min

@@ -1,0 +1,16 @@
+# Milestone 7 ticket 07 follow-up: does DINOv3 ConvNeXt-T train at a lower encoder learning rate?
+# 014 stayed flat (train loss ~0.52) at lr_encoder 5e-5; this checkpoint's weights are ~2x smaller in
+# scale (docs/research/final-ensemble-recommendations.md, Q2). Fold 0 only, 4 epochs: a probe, not a
+# candidate. A full 5-fold rerun only if it learns like 011. Note: docs/experiments/014-convnext-dinov3.md.
+folds: [0]
+data:
+  targets: derived-v0
+  hold_out_labelled: true
+predict:
+  proxies: {Synovitis: Effusion}
+model:
+  encoder: convnext_tiny.dinov3_lvd1689m
+train:
+  epochs: 4
+  warmup_epochs: 1
+  lr_encoder: 1.0e-5
